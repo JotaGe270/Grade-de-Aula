@@ -1,0 +1,127 @@
+import math
+from collections import defaultdict
+
+
+def evaluate_state_detailed(solver, state):
+    """
+    Calcula o custo total de um estado `state` (lista onde state[i] = (prof_id, slot_id) ou None).
+    Prioriza que aulas da mesma matéria fiquem no mesmo dia e em horários seguidos (geminadas).
+    """
+    unassigned = 0
+    course_conflicts = 0
+    prof_conflicts = 0
+    overload_violations = 0
+
+    unqualified_count = 0
+    split_prof_count = 0
+    split_subject_days = 0
+    non_consecutive_lessons = 0
+    non_preferred_days = 0
+    prof_gaps = 0
+    load_balance_cost = 0.0
+
+    used_course_slot = set()
+    used_prof_slot = set()
+    prof_mins = defaultdict(int)
+    subj_profs = defaultdict(set)
+    subj_day_indices = defaultdict(lambda: defaultdict(list))
+    prof_day_indices = defaultdict(lambda: defaultdict(list))
+
+    for d_idx, assignment in enumerate(state):
+        if assignment is None:
+            unassigned += 1
+            continue
+        prof_id, slot_id = assignment
+        subj_id = solver.demands[d_idx]["subject_id"]
+        subj = solver.subjects[subj_id]
+        slot = solver.slots[slot_id]
+        course_id = subj["course_id"]
+        weekday = slot["weekday"]
+
+        if (course_id, slot_id) in used_course_slot:
+            course_conflicts += 1
+        if (prof_id, slot_id) in used_prof_slot:
+            prof_conflicts += 1
+        for ov_id in solver.overlapping_slots.get(slot_id, {slot_id}):
+            used_course_slot.add((course_id, ov_id))
+            used_prof_slot.add((prof_id, ov_id))
+        prof_mins[prof_id] += slot["duration_mins"]
+
+        if not solver._is_qualified(subj_id, prof_id):
+            unqualified_count += 1
+        subj_profs[subj_id].add(prof_id)
+
+        pref_days = subj.get("preferred_days") or []
+        if pref_days and weekday not in pref_days:
+            non_preferred_days += 1
+
+        _, day_pos = solver.slot_day_index[slot_id]
+        subj_day_indices[subj_id][weekday].append(day_pos)
+        prof_day_indices[prof_id][weekday].append(day_pos)
+
+    for prof_id, mins in prof_mins.items():
+        max_mins = solver.professors[prof_id]["max_weekly_mins"]
+        if mins > max_mins:
+            excess = mins - max_mins
+            overload_violations += 1 + math.ceil(excess / 50.0)
+        if max_mins > 0:
+            ratio = min(2.0, mins / max_mins)
+            load_balance_cost += (ratio ** 2) * solver.SOFT_LOAD_BALANCE
+
+    for pset in subj_profs.values():
+        if len(pset) > 1:
+            split_prof_count += len(pset) - 1
+
+    for days_map in subj_day_indices.values():
+        total_alloc_for_subj = sum(len(pos_list) for pos_list in days_map.values())
+        if total_alloc_for_subj > 1:
+            min_days_needed = max(1, math.ceil(total_alloc_for_subj / max(1, solver.max_slots_in_a_day)))
+            if len(days_map) > min_days_needed:
+                split_subject_days += len(days_map) - min_days_needed
+
+            for pos_list in days_map.values():
+                if len(pos_list) > 1:
+                    pos_list.sort()
+                    gaps = (pos_list[-1] - pos_list[0] + 1) - len(pos_list)
+                    if gaps > 0:
+                        non_consecutive_lessons += gaps
+
+    for days_map in prof_day_indices.values():
+        for indices in days_map.values():
+            if len(indices) > 1:
+                indices.sort()
+                gaps = (indices[-1] - indices[0] + 1) - len(indices)
+                if gaps > 0:
+                    prof_gaps += gaps
+
+    hard_cost = (
+        unassigned * solver.HARD_UNASSIGNED
+        + course_conflicts * solver.HARD_COURSE_CONFLICT
+        + prof_conflicts * solver.HARD_PROF_CONFLICT
+        + overload_violations * solver.HARD_OVERLOAD
+    )
+    soft_cost = (
+        unqualified_count * solver.SOFT_UNQUALIFIED_PROF
+        + split_prof_count * solver.SOFT_SPLIT_PROFESSOR
+        + split_subject_days * solver.SOFT_SPLIT_SUBJECT_DAYS
+        + non_consecutive_lessons * solver.SOFT_NON_CONSECUTIVE
+        + non_preferred_days * solver.SOFT_NON_PREFERRED_DAY
+        + prof_gaps * solver.SOFT_PROF_GAP
+        + round(load_balance_cost, 2)
+    )
+
+    return {
+        "total_cost": round(hard_cost + soft_cost, 2),
+        "hard_cost": hard_cost,
+        "soft_cost": round(soft_cost, 2),
+        "unassigned": unassigned,
+        "course_conflicts": course_conflicts,
+        "prof_conflicts": prof_conflicts,
+        "overload_violations": overload_violations,
+        "unqualified_count": unqualified_count,
+        "split_subject_days": split_subject_days,
+        "non_consecutive_lessons": non_consecutive_lessons,
+        "same_day_repeats": split_subject_days,
+        "non_preferred_days": non_preferred_days,
+        "prof_gaps": prof_gaps,
+    }
