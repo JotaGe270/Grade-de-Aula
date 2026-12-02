@@ -55,7 +55,7 @@ def generate_schedule_proposal(user, course_id=None, algorithm="hybrid", seed=No
     subs_qs = (
         Subject.objects.filter(is_active=True, course__is_active=True)
         .select_related("course")
-        .prefetch_related("professors")
+        .prefetch_related("professors", "course__allowed_slots")
     )
     if user.role == User.Role.COORDINATOR:
         subs_qs = subs_qs.filter(course__coordinator=user)
@@ -117,22 +117,29 @@ def generate_schedule_proposal(user, course_id=None, algorithm="hybrid", seed=No
     target_course_ids = {sb.course_id for sb in subs_list}
     other_published = ScheduleProposal.objects.filter(
         status=ScheduleProposal.Status.PUBLISHED
-    ).exclude(course_id__in=target_course_ids)
+    )
     busy_prof_slots, busy_prof_mins = _collect_busy_professor_usage(
         other_published, target_course_ids, slot_meta
     )
 
     active_prof_ids = {p.id for p in profs_list}
+    active_slot_ids = {sl.id for sl in slots_list}
     subjects_data = [
         {
             "id": sb.id,
             "name": sb.name,
+            "nickname": sb.nickname or "",
             "code": sb.code,
             "course_id": sb.course_id,
-            "course_name": sb.course.name,
+            "course_name": sb.course.display_name,
             "weekly_lessons": sb.weekly_lessons,
+            "min_consecutive": sb.min_consecutive,
+            "max_consecutive": sb.max_consecutive,
             "lesson_minutes": sb.lesson_minutes,
             "preferred_days": sb.preferred_days or [],
+            "allowed_slot_ids": [
+                sl.id for sl in sb.course.allowed_slots.all() if sl.id in active_slot_ids
+            ],
             "qualified_prof_ids": [p.id for p in sb.professors.all() if p.id in active_prof_ids],
         }
         for sb in subs_list
@@ -146,6 +153,7 @@ def generate_schedule_proposal(user, course_id=None, algorithm="hybrid", seed=No
         professors_data.append({
             "id": prof.id,
             "full_name": prof.user.first_name or prof.user.email,
+            "nickname": prof.nickname or "",
             "max_weekly_mins": rem_mins,
             "available_slot_ids": avail_ids,
             "busy_other_course_slots": len(raw_avail_ids & busy_prof_slots[prof.id]),
@@ -168,7 +176,7 @@ def generate_schedule_proposal(user, course_id=None, algorithm="hybrid", seed=No
         raise ScheduleServiceError({"seed": "Seed inválido."}, status_code=400) from exc
 
     scope_label = (
-        course_obj.name
+        course_obj.display_name
         if course_obj
         else ("Meus cursos" if user.role == User.Role.COORDINATOR else "Todos os cursos")
     )
@@ -199,28 +207,29 @@ def generate_schedule_proposal(user, course_id=None, algorithm="hybrid", seed=No
     return proposal
 
 
+def _proposal_covered_course_ids(prop):
+    covered = set()
+    if prop.course_id is not None:
+        covered.add(prop.course_id)
+    for item in (prop.alloc or []):
+        cid = item.get("courseId")
+        if cid is not None:
+            covered.add(cid)
+    return covered
+
+
 @transaction.atomic
 def publish_schedule_proposal(proposal):
     """Valida conflitos entre cursos publicados, arquiva a anterior do mesmo escopo e publica."""
-    other_published = ScheduleProposal.objects.filter(
-        status=ScheduleProposal.Status.PUBLISHED
-    ).exclude(pk=proposal.pk)
-    if proposal.course_id is not None:
-        other_published = other_published.exclude(course_id=proposal.course_id)
-    else:
-        other_published = other_published.exclude(course__isnull=True)
-    other_published = list(other_published)
+    other_published = list(
+        ScheduleProposal.objects.filter(
+            status=ScheduleProposal.Status.PUBLISHED
+        ).exclude(pk=proposal.pk)
+    )
 
     slot_meta = build_slot_meta(Slot.objects.all())
     proposal_alloc = proposal.alloc or []
-
-    proposal_course_ids = set()
-    if proposal.course_id is not None:
-        proposal_course_ids.add(proposal.course_id)
-    for item in proposal_alloc:
-        cid = item.get("courseId")
-        if cid is not None:
-            proposal_course_ids.add(cid)
+    proposal_course_ids = _proposal_covered_course_ids(proposal)
 
     other_prof_allocs = defaultdict(list)
     other_prof_mins = defaultdict(int)
@@ -237,10 +246,10 @@ def publish_schedule_proposal(proposal):
             sid = other_item.get("slotId")
             if not pid:
                 continue
-            w, s_min, e_min, dur = extract_item_slot_info(other_item, slot_meta)
-            other_prof_allocs[pid].append((other_cid, sid, w, s_min, e_min))
             if other_cid is not None and other_cid in proposal_course_ids:
                 continue
+            w, s_min, e_min, dur = extract_item_slot_info(other_item, slot_meta)
+            other_prof_allocs[pid].append((other_cid, sid, w, s_min, e_min))
             dedup_key = (other_cid, sid, w, s_min, e_min)
             if dedup_key not in other_counted_slots[pid]:
                 other_counted_slots[pid].add(dedup_key)
@@ -290,15 +299,20 @@ def publish_schedule_proposal(proposal):
                     status_code=409,
                 )
 
-    # Arquiva apenas a grade publicada anterior do MESMO curso (permitindo 1 grade publicada por curso)
-    same_scope = ScheduleProposal.objects.filter(
-        status=ScheduleProposal.Status.PUBLISHED
-    ).exclude(pk=proposal.pk)
-    if proposal.course_id:
-        same_scope = same_scope.filter(course_id=proposal.course_id)
-    else:
-        same_scope = same_scope.filter(course__isnull=True)
-    same_scope.update(status=ScheduleProposal.Status.ARCHIVED)
+    # Arquiva propostas publicadas anteriores do mesmo escopo de curso(s)
+    archive_ids = []
+    for pub in other_published:
+        if proposal.course_id is not None:
+            if pub.course_id == proposal.course_id:
+                archive_ids.append(pub.pk)
+        else:
+            pub_courses = _proposal_covered_course_ids(pub)
+            if pub_courses and pub_courses.issubset(proposal_course_ids):
+                archive_ids.append(pub.pk)
+            elif pub.course_id is None and pub.created_by_id == proposal.created_by_id:
+                archive_ids.append(pub.pk)
+    if archive_ids:
+        ScheduleProposal.objects.filter(pk__in=archive_ids).update(status=ScheduleProposal.Status.ARCHIVED)
 
     proposal.status = ScheduleProposal.Status.PUBLISHED
     proposal.save(update_fields=["status"])

@@ -189,7 +189,8 @@ export function bindAvailabilityGrid(root, selectedIds, onChange) {
   };
 }
 
-export function renderScheduleGrid(allocations, slots) {
+export function renderScheduleGrid(allocations, slots, options = {}) {
+  const { showCourse = false, showProfessor = true } = options;
   const days = [...new Set(slots.map((s) => s.weekday))].sort((a, b) => a - b);
   const times = [...new Set(slots.map((s) => `${fmtTime(s.start)}–${fmtTime(s.end)}`))].sort();
 
@@ -200,10 +201,15 @@ export function renderScheduleGrid(allocations, slots) {
         .map((d) => {
           const blocks = allocations
             .filter((a) => a.weekday === d && `${fmtTime(a.start)}–${fmtTime(a.end)}` === timeLabel)
-            .map(
-              (a) =>
-                `<div class="blk" style="${courseBlockStyle(a.course)}" title="${esc(a.course)}"><b>${esc(a.subject)}</b><small>${esc(a.professor)}</small></div>`
-            )
+            .map((a) => {
+              const courseLine = showCourse
+                ? `<span class="blk-course">${esc(a.course)}</span>`
+                : "";
+              const profLine = showProfessor
+                ? `<small>${esc(a.professor)}</small>`
+                : "";
+              return `<div class="blk" style="${courseBlockStyle(a.course)}" title="${esc(a.course)} — ${esc(a.subject)} (${esc(a.professor)})">${courseLine}<b>${esc(a.subject)}</b>${profLine}</div>`;
+            })
             .join("");
           return `<td>${blocks}</td>`;
         })

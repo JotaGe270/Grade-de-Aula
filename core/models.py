@@ -15,18 +15,31 @@ class User(AbstractUser):
 
 class Course(models.Model):
     name = models.CharField(max_length=150)
+    period = models.PositiveSmallIntegerField(default=1, validators=[MinValueValidator(1)])
     code = models.CharField(max_length=30, unique=True)
     description = models.TextField(blank=True)
     coordinator = models.ForeignKey(User, null=True, blank=True, on_delete=models.SET_NULL, related_name="courses")
+    allowed_slots = models.ManyToManyField("Slot", blank=True, related_name="allowed_courses")
     is_active = models.BooleanField(default=True)
+
+    @property
+    def period_label(self):
+        return f"{self.period}º Semestre"
+
+    @property
+    def display_name(self):
+        return f"{self.name} - {self.period_label}"
 
 
 class Subject(models.Model):
     name = models.CharField(max_length=150)
+    nickname = models.CharField(max_length=40, blank=True, default="")
     code = models.CharField(max_length=30, unique=True)
     course = models.ForeignKey(Course, on_delete=models.PROTECT, related_name="subjects")
     student_count = models.PositiveIntegerField(default=30, validators=[MinValueValidator(1)])
     weekly_lessons = models.PositiveIntegerField(default=1, validators=[MinValueValidator(1)])
+    min_consecutive = models.PositiveSmallIntegerField(default=1, validators=[MinValueValidator(1)])
+    max_consecutive = models.PositiveSmallIntegerField(null=True, blank=True, validators=[MinValueValidator(1)])
     lesson_minutes = models.PositiveIntegerField(default=50, validators=[MinValueValidator(1)])
     preferred_days = models.JSONField(default=list, blank=True)  # [0..5]; preferência, não restrição
     is_active = models.BooleanField(default=True)
@@ -34,6 +47,7 @@ class Subject(models.Model):
 
 class Professor(models.Model):
     user = models.OneToOneField(User, on_delete=models.CASCADE, related_name="professor")
+    nickname = models.CharField(max_length=60, blank=True, default="")
     institutional_id = models.CharField(max_length=30, blank=True)
     max_weekly_hours = models.PositiveIntegerField(default=20, validators=[MinValueValidator(1)])
     subjects = models.ManyToManyField(Subject, blank=True, related_name="professors")

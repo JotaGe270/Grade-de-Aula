@@ -23,6 +23,8 @@ class HybridTimetableSolver:
     HARD_PROF_CONFLICT = 2_500
     HARD_OVERLOAD = 2_000
 
+    SOFT_CONSECUTIVE_MIN = 120
+    SOFT_CONSECUTIVE_MAX = 120
     SOFT_UNQUALIFIED_PROF = 80
     SOFT_SPLIT_PROFESSOR = 40
     SOFT_SPLIT_SUBJECT_DAYS = 35
@@ -83,6 +85,7 @@ class HybridTimetableSolver:
         for subj in self.subject_list:
             sid = subj["id"]
             qual_ids = set(subj.get("qualified_prof_ids") or [])
+            allowed_ids = set(subj.get("allowed_slot_ids") or [])
             pairs = []
             if qual_ids:
                 for prof in self.prof_list:
@@ -90,7 +93,7 @@ class HybridTimetableSolver:
                     if pid not in qual_ids:
                         continue
                     for slot_id in prof["available_slot_ids"]:
-                        if slot_id in self.slots:
+                        if slot_id in self.slots and (not allowed_ids or slot_id in allowed_ids):
                             pairs.append((pid, slot_id))
                 pairs.sort(key=lambda ps: (ps[0], ps[1]))
             self.valid_pairs_by_subject[sid] = pairs
@@ -109,6 +112,10 @@ class HybridTimetableSolver:
                 })
                 self.demands_by_subject[subj["id"]].append(d_idx)
 
+        if len(self.demands) > 30:
+            self.max_sa_iterations = max(self.max_sa_iterations, min(1600, len(self.demands) * 20))
+            self.max_ts_iterations = max(self.max_ts_iterations, min(450, len(self.demands) * 6))
+
     def _is_qualified(self, subject_id, prof_id):
         qual = self.subjects[subject_id].get("qualified_prof_ids")
         return bool(qual) and prof_id in qual
@@ -118,6 +125,8 @@ class HybridTimetableSolver:
 
     def cost(self, state):
         return self.evaluate_detailed(state)["total_cost"]
+
+    #build inicial 
 
     def build_initial_solution(self):
         """Fase 0: Heurística construtiva gulosa orientada por restrições."""
@@ -151,16 +160,44 @@ class HybridTimetableSolver:
                     score += self.SOFT_SPLIT_PROFESSOR
 
                 existing_pos = subj_positions[sid]
+                min_c = max(1, int(subj.get("min_consecutive") or 1))
+                raw_max_c = subj.get("max_consecutive")
+                max_c = int(raw_max_c) if raw_max_c is not None else None
                 if existing_pos:
+                    day_counts = defaultdict(int)
+                    for d_prev, _ in existing_pos:
+                        day_counts[d_prev] += 1
                     same_day_pos = [pos for (d, pos) in existing_pos if d == weekday]
                     if same_day_pos:
-                        min_dist = min(abs(day_pos - pos) for pos in same_day_pos)
-                        if min_dist == 1:
-                            score -= 20.0
+                        if max_c is not None and len(same_day_pos) >= max_c:
+                            score += self.SOFT_CONSECUTIVE_MAX * 2
                         else:
-                            score += self.SOFT_NON_CONSECUTIVE * (min_dist - 1)
+                            min_dist = min(abs(day_pos - pos) for pos in same_day_pos)
+                            if min_dist == 1:
+                                score -= 25.0
+                            else:
+                                score += self.SOFT_NON_CONSECUTIVE * (min_dist - 1)
                     else:
-                        score += self.SOFT_SPLIT_SUBJECT_DAYS
+                        has_incomplete_day = any(cnt < min_c for cnt in day_counts.values())
+                        all_days_full = max_c is not None and all(cnt >= max_c for cnt in day_counts.values())
+                        if has_incomplete_day:
+                            score += self.SOFT_CONSECUTIVE_MIN
+                        elif not all_days_full:
+                            score += self.SOFT_SPLIT_SUBJECT_DAYS
+                        if all_days_full and min_c >= 2:
+                            day_slots = self.slots_by_day[weekday]
+                            slot_ov = self.overlapping_slots.get(slot_id, {slot_id})
+                            for adj_idx in (day_pos - 1, day_pos + 1):
+                                if 0 <= adj_idx < len(day_slots):
+                                    adj_slot_id = day_slots[adj_idx]
+                                    adj_dur = self.slots[adj_slot_id]["duration_mins"]
+                                    if (
+                                        adj_slot_id not in slot_ov
+                                        and (pid, adj_slot_id) in candidate_set
+                                        and tracker.can_assign(course_id, pid, adj_slot_id, dur + adj_dur, max_mins)
+                                    ):
+                                        score -= 15.0
+                                        break
                 elif subj["weekly_lessons"] >= 2:
                     day_slots = self.slots_by_day[weekday]
                     slot_ov = self.overlapping_slots.get(slot_id, {slot_id})
@@ -192,6 +229,8 @@ class HybridTimetableSolver:
                 subj_prof.setdefault(sid, pid)
 
         return state
+
+    #simulated annealing
 
     def run_simulated_annealing(self, initial_state, use_tabu_memory=True):
         """Fase 1: Simulated Annealing (com Memória Tabu integrada no modo híbrido)."""
@@ -257,6 +296,8 @@ class HybridTimetableSolver:
                 T = max(T_min, T * alpha)
 
         return best, best_cost, improvements
+
+    #busca tabu
 
     def run_tabu_search(self, initial_state):
         """Fase 2: Tabu Search de Intensificação."""
@@ -332,6 +373,9 @@ class HybridTimetableSolver:
                 continue
             if slot_id not in self.professors[pid]["available_slot_ids"]:
                 continue
+            allowed_ids = self.subjects[sid].get("allowed_slot_ids")
+            if allowed_ids and slot_id not in allowed_ids:
+                continue
             if not tracker.can_assign(course_id, pid, slot_id, dur, max_mins):
                 continue
 
@@ -365,10 +409,12 @@ class HybridTimetableSolver:
             alloc.append({
                 "subjectId": sid,
                 "subject": subj["name"],
+                "subjectNickname": subj.get("nickname") or "",
                 "code": subj["code"],
                 "courseId": subj["course_id"],
                 "course": subj["course_name"],
                 "professor": prof["full_name"],
+                "professorNickname": prof.get("nickname") or "",
                 "professorId": pid,
                 "slotId": slot_id,
                 "weekday": slot["weekday"],
@@ -420,6 +466,8 @@ class HybridTimetableSolver:
                 "soft_cost": final_eval["soft_cost"],
                 "split_subject_days": final_eval["split_subject_days"],
                 "non_consecutive_lessons": final_eval["non_consecutive_lessons"],
+                "consecutive_min_violations": final_eval["consecutive_min_violations"],
+                "consecutive_max_violations": final_eval["consecutive_max_violations"],
                 "same_day_repeats": final_eval["same_day_repeats"],
                 "non_preferred_days": final_eval["non_preferred_days"],
                 "prof_gaps": final_eval["prof_gaps"],

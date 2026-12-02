@@ -37,8 +37,9 @@ def diagnose_missing(solver, subj, missing, alloc, used_course_slot, used_prof_s
 
     prof_names = ", ".join(p["full_name"] for p in target_profs)
     course_id = subj["course_id"]
+    allowed_ids = set(subj.get("allowed_slot_ids") or []) or None
     free_windows = format_free_slot_windows(
-        solver.slot_list, course_id, used_course_slot, missing
+        solver.slot_list, course_id, used_course_slot, missing, filter_slot_ids=allowed_ids
     )
 
     if not solver.prof_list:
@@ -51,6 +52,14 @@ def diagnose_missing(solver, subj, missing, alloc, used_course_slot, used_prof_s
     sid = subj["id"]
     pairs = solver.valid_pairs_by_subject[sid]
     if not pairs:
+        if allowed_ids and any(p.get("available_slot_ids") for p in target_profs):
+            return {
+                "professor": prof_names,
+                "reason": "A disponibilidade marcada pelo(s) docente(s) não coincide com os horários permitidos desta turma.",
+                "suggestion": (
+                    f"Ajustar os slots permitidos da turma ou falar com {prof_names} para abrir disponibilidade em {free_windows}."
+                ),
+            }
         if any(p.get("busy_other_course_slots", 0) > 0 for p in target_profs):
             return {
                 "professor": prof_names,

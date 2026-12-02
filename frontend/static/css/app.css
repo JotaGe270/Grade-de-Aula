@@ -560,8 +560,27 @@ dialog h3 { margin: 0 0 8px; color: var(--navy-900); font-size: 17px; }
   -webkit-hyphens: auto;
 }
 .blk:last-child { margin-bottom: 0; }
+.blk-course {
+  display: inline-block;
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--navy-800);
+  margin-bottom: 2px;
+}
 .blk b { font-weight: 600; display: block; }
 .blk small { display: block; color: var(--mut); margin-top: 2px; }
+.print-heading { margin: 0 0 12px; }
+
+@media print {
+  body { background: #fff; }
+  #app { display: block; }
+  nav, header, .no-print, #toast { display: none !important; }
+  main { padding: 0; max-width: none; }
+  .tw { border: 1px solid #bbb; overflow: visible; }
+  .grid, .ag { min-width: 0; }
+  .blk { break-inside: avoid; }
+}
 
 @media (max-width: 960px) {
   #app { grid-template-columns: 1fr; align-content: start; }

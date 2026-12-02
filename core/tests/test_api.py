@@ -126,5 +126,92 @@ class ApiTests(APITestCase):
         d = self.client.get("/api/rooms/?page=2").data; self.assertEqual((d["count"], len(d["results"])), (12, 2))
         self.assertEqual(self.client.get("/api/rooms/?page=1&search=S11").data["count"], 1)
 
+    def test_course_period_display_name_and_search(self):
+        self.as_(self.co)
+        r1 = self.client.post("/api/courses/", {"name": "Sistemas de Informação", "period": 1, "code": "SI-1"})
+        self.assertEqual(r1.status_code, 201, r1.data)
+        self.assertEqual(r1.data["period"], 1)
+        self.assertEqual(r1.data["period_label"], "1º Semestre")
+        self.assertEqual(r1.data["display_name"], "Sistemas de Informação - 1º Semestre")
+
+        r2 = self.client.post("/api/courses/", {"name": "Sistemas de Informação", "period": 2, "code": "SI-2"})
+        self.assertEqual(r2.status_code, 201, r2.data)
+        self.assertEqual(r2.data["period_label"], "2º Semestre")
+        self.assertEqual(r2.data["display_name"], "Sistemas de Informação - 2º Semestre")
+
+        # Reject invalid period (0 or text)
+        self.assertEqual(self.client.post("/api/courses/", {"name": "SI", "period": 0, "code": "SI-0"}).status_code, 400)
+        self.assertEqual(self.client.post("/api/courses/", {"name": "SI", "period": "abc", "code": "SI-X"}).status_code, 400)
+
+        # Search by period number returns matching course
+        res = self.client.get("/api/courses/?search=2").data
+        self.assertEqual([c["code"] for c in res], ["SI-2"])
+
+        # Subject exposes course display_name, period int and period_label
+        rs = self.client.post("/api/subjects/", {"name": "Algoritmos", "code": "ALG-1", "course": r1.data["id"]})
+        self.assertEqual(rs.status_code, 201, rs.data)
+        self.assertEqual(rs.data["course_name"], "Sistemas de Informação - 1º Semestre")
+        self.assertEqual(rs.data["course_period"], 1)
+        self.assertEqual(rs.data["course_period_label"], "1º Semestre")
+
+    def test_course_allowed_slots_and_manager_coord_edit_professor_availability(self):
+        slot2 = Slot.objects.create(weekday=1, start=time(8), end=time(9))
+        c1 = Course.objects.create(name="EDS", period=2, code="EDS-T2", coordinator=self.co)
+
+        # Coordinator configures allowed_slots of own course
+        self.as_(self.co)
+        r_put = self.client.put(f"/api/courses/{c1.id}/slots/", {"slots": [self.slot.id]}, format="json")
+        self.assertEqual(r_put.status_code, 200, r_put.data)
+        self.assertEqual(r_put.data["slots"], [self.slot.id])
+        self.assertEqual(self.client.get(f"/api/courses/{c1.id}/slots/").data["slots"], [self.slot.id])
+
+        # Other coordinator cannot edit course slots (filtered out of queryset -> 404)
+        self.as_(self.co2)
+        self.assertIn(self.client.put(f"/api/courses/{c1.id}/slots/", {"slots": []}, format="json").status_code, (403, 404))
+
+        # Coordinator and Manager can edit professor availability; Professor cannot edit via this endpoint
+        self.as_(self.co)
+        r_av = self.client.put(f"/api/professors/{self.prof.id}/availability/", {"slots": [self.slot.id, slot2.id]}, format="json")
+        self.assertEqual(r_av.status_code, 200, r_av.data)
+        self.assertEqual(r_av.data["slots"], sorted([self.slot.id, slot2.id]))
+
+        self.as_(self.mgr)
+        r_av2 = self.client.put(f"/api/professors/{self.prof.id}/availability/", {"slots": [slot2.id]}, format="json")
+        self.assertEqual(r_av2.status_code, 200, r_av2.data)
+        self.assertEqual(r_av2.data["slots"], [slot2.id])
+
+        self.as_(self.pu)
+        self.assertEqual(
+            self.client.put(f"/api/professors/{self.prof.id}/availability/", {"slots": []}, format="json").status_code,
+            403,
+        )
+
+    def test_subject_min_max_consecutive_validation(self):
+        c1 = Course.objects.create(name="EDS", period=4, code="EDS-T4", coordinator=self.co)
+        self.as_(self.co)
+        ok = self.client.post(
+            "/api/subjects/",
+            {"name": "Engenharia de Requisitos", "nickname": "EngReq", "code": "ER-4", "course": c1.id, "weekly_lessons": 4, "min_consecutive": 2, "max_consecutive": 2},
+            format="json",
+        )
+        self.assertEqual(ok.status_code, 201, ok.data)
+        self.assertEqual((ok.data["min_consecutive"], ok.data["max_consecutive"], ok.data["nickname"]), (2, 2, "EngReq"))
+
+        # max < min -> 400
+        bad1 = self.client.post(
+            "/api/subjects/",
+            {"name": "Bad1", "code": "BAD1", "course": c1.id, "weekly_lessons": 4, "min_consecutive": 3, "max_consecutive": 2},
+            format="json",
+        )
+        self.assertEqual(bad1.status_code, 400)
+
+        # min > weekly_lessons -> 400
+        bad2 = self.client.post(
+            "/api/subjects/",
+            {"name": "Bad2", "code": "BAD2", "course": c1.id, "weekly_lessons": 2, "min_consecutive": 3},
+            format="json",
+        )
+        self.assertEqual(bad2.status_code, 400)
+
 
 

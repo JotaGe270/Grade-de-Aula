@@ -5,8 +5,8 @@
     python manage.py runserver        # abre http://127.0.0.1:8000/
 Logins nativos (senha padrão: `Demo@12345`):
 - **1 Gestor:** `gestor@demo.com`
-- **2 Coordenadores:** `coord@demo.com` (2 cursos: `SI` e `CC`) e `coord2@demo.com` (1 curso: `ES`)
-- **18 Professores:** `prof1@demo.com` até `prof18@demo.com`
+- **3 Coordenadores:** `coord@demo.com` (`SI` e `CC`), `coord2@demo.com` (`ES`) e `coord3@demo.com` (cenário de teste `EDS` — 2º, 4º e 6º períodos)
+- **28 Professores:** `prof1@demo.com` até `prof18@demo.com` (base) + 10 docentes do cenário EDS (`eds.joao@demo.com`, `eds.maria@demo.com`, `eds.ina@demo.com`, `eds.diana@demo.com`, `eds.ana@demo.com`, `eds.sebastiao@demo.com`, `eds.mara@demo.com`, `eds.carolina@demo.com`, `eds.lucas@demo.com`, `eds.antonio@demo.com`)
 Para restaurar os dados nativos a qualquer momento: `python manage.py seed_demo`
 Para criar o gestor real: `python manage.py shell` → User.objects.create_user(username=e, email=e, password=..., role="manager")
 ## Testes

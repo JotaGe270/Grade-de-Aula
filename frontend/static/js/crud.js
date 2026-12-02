@@ -1,23 +1,156 @@
 import { api, errText, state } from "./api.js";
-import { $, actLabel, esc, fmtTime, renderAvailabilityGrid, renderPasswordInput, toast } from "./ui.js";
+import {
+  $,
+  actLabel,
+  bindAvailabilityGrid,
+  esc,
+  fmtDuration,
+  fmtTime,
+  renderAvailabilityGrid,
+  renderPasswordInput,
+  timeToMins,
+  toast,
+} from "./ui.js";
 
 const PAGE_SIZE = 10;
 
-export async function openAvailabilityDialog(professor) {
+export async function openAvailabilityDialog(professor, onSaved) {
   const [slots, availability] = await Promise.all([
     api("slots/"),
     api(`professors/${professor.id}/availability/`),
   ]);
   const dlg = $("#dlg");
   const activeSlots = slots.filter((s) => s.is_active);
+  const selected = new Set(availability.slots);
+  const canEdit = ["manager", "coordinator"].includes(state.user.role);
+
+  const calcHours = () =>
+    fmtDuration(
+      activeSlots
+        .filter((s) => selected.has(s.id))
+        .reduce((acc, s) => acc + (timeToMins(s.end) - timeToMins(s.start)), 0)
+    );
+
   dlg.innerHTML = `
     <h3>Disponibilidade — ${esc(professor.full_name)}</h3>
-    ${activeSlots.length ? renderAvailabilityGrid(activeSlots, new Set(availability.slots), false) : '<div class="empty">Sem horários configurados.</div>'}
-    <div class="row"><button id="cx">Fechar</button></div>
+    ${canEdit ? '<p class="mut">Clique ou arraste nos horários para ajustar a disponibilidade deste docente.</p>' : ""}
+    <div class="leg">
+      <span class="swatch on">Disponível</span>
+      <span class="swatch">Indisponível</span>
+      <strong id="dlg-hrs" class="num"></strong>
+    </div>
+    ${activeSlots.length ? `<div id="dlg-g">${renderAvailabilityGrid(activeSlots, selected, canEdit)}</div>` : '<div class="empty">Sem horários configurados.</div>'}
+    <div class="err" id="ferr" role="alert"></div>
+    <div class="row">
+      <button type="button" id="cx">${canEdit ? "Cancelar" : "Fechar"}</button>
+      ${canEdit && activeSlots.length ? '<button type="button" class="pri" id="sv">Salvar disponibilidade</button>' : ""}
+    </div>
   `;
   dlg.style.width = "min(820px, 96vw)";
   dlg.showModal();
+  const updateHours = () => {
+    $("#dlg-hrs").textContent = `${calcHours()} marcadas (${selected.size} horários)`;
+  };
+  updateHours();
+  if (canEdit && activeSlots.length) {
+    bindAvailabilityGrid($("#dlg-g"), selected, updateHours);
+  }
   $("#cx").onclick = () => dlg.close();
+  if ($("#sv")) {
+    $("#sv").onclick = async () => {
+      $("#sv").disabled = true;
+      $("#ferr").textContent = "";
+      try {
+        await api(`professors/${professor.id}/availability/`, "PUT", { slots: [...selected] });
+        dlg.close();
+        toast("Disponibilidade atualizada.");
+        if (onSaved) onSaved();
+      } catch (er) {
+        $("#ferr").textContent = errText(er);
+        $("#sv").disabled = false;
+      }
+    };
+  }
+}
+
+export async function openCourseSlotsDialog(course, onSaved) {
+  const [slots, currentSlots] = await Promise.all([
+    api("slots/"),
+    api(`courses/${course.id}/slots/`),
+  ]);
+  const dlg = $("#dlg");
+  const activeSlots = slots.filter((s) => s.is_active);
+  const selected = new Set(currentSlots.slots);
+
+  const renderGridHtml = () =>
+    activeSlots.length
+      ? renderAvailabilityGrid(activeSlots, selected, true)
+      : '<div class="empty">Sem horários ativos cadastrados.</div>';
+
+  dlg.innerHTML = `
+    <h3>Horários permitidos da turma — ${esc(course.display_name || course.name)}</h3>
+    <p class="mut">
+      Selecione os slots em que esta turma pode ter aula. Se nenhum horário ficar marcado, a turma aceita todos os horários ativos.
+    </p>
+    <div class="bar" style="margin-bottom:8px">
+      <button type="button" id="mk-week">Marcar Seg–Sex</button>
+      <button type="button" id="mk-all">Marcar todos</button>
+      <button type="button" id="mk-clear">Limpar (usar todos)</button>
+      <strong id="dlg-cnt" class="num mut" style="margin-left:auto"></strong>
+    </div>
+    <div id="dlg-g">${renderGridHtml()}</div>
+    <div class="err" id="ferr" role="alert"></div>
+    <div class="row">
+      <button type="button" id="cx">Cancelar</button>
+      ${activeSlots.length ? '<button type="button" class="pri" id="sv">Salvar horários da turma</button>' : ""}
+    </div>
+  `;
+  dlg.style.width = "min(820px, 96vw)";
+  dlg.showModal();
+
+  const updateCount = () => {
+    $("#dlg-cnt").textContent = selected.size
+      ? `${selected.size} horário(s) permitido(s)`
+      : "Usando todos os horários ativos";
+  };
+  const rebind = () => {
+    $("#dlg-g").innerHTML = renderGridHtml();
+    if (activeSlots.length) {
+      bindAvailabilityGrid($("#dlg-g"), selected, updateCount);
+    }
+    updateCount();
+  };
+  rebind();
+
+  $("#mk-week").onclick = () => {
+    selected.clear();
+    activeSlots.filter((s) => s.weekday >= 0 && s.weekday <= 4).forEach((s) => selected.add(s.id));
+    rebind();
+  };
+  $("#mk-all").onclick = () => {
+    activeSlots.forEach((s) => selected.add(s.id));
+    rebind();
+  };
+  $("#mk-clear").onclick = () => {
+    selected.clear();
+    rebind();
+  };
+  $("#cx").onclick = () => dlg.close();
+  if ($("#sv")) {
+    $("#sv").onclick = async () => {
+      $("#sv").disabled = true;
+      $("#ferr").textContent = "";
+      try {
+        await api(`courses/${course.id}/slots/`, "PUT", { slots: [...selected] });
+        dlg.close();
+        toast("Horários da turma salvos.");
+        if (onSaved) onSaved();
+      } catch (er) {
+        $("#ferr").textContent = errText(er);
+        $("#sv").disabled = false;
+      }
+    };
+  }
 }
 
 export async function openAssignSubjectsDialog(professor, onSaved) {
@@ -124,7 +257,8 @@ export async function openResourceForm(resource, record, onSaved) {
       return renderPasswordInput(id, { required: Boolean(req), autocomplete: "new-password" });
     }
     const inputVal = esc(f.t === "time" && value ? fmtTime(value) : value);
-    return `<input id="${id}" type="${f.t || "text"}" value="${inputVal}" ${req} ${f.t === "number" ? 'min="1"' : ""}>`;
+    const placeholder = f.ph ? `placeholder="${esc(f.ph)}"` : "";
+    return `<input id="${id}" type="${f.t || "text"}" value="${inputVal}" ${placeholder} ${req} ${f.t === "number" ? 'min="1" step="1"' : ""}>`;
   };
 
   const dlg = $("#dlg");
@@ -202,7 +336,7 @@ export async function renderListPage(key, resources) {
       ${key === "subjects"
         ? `<select id="cflt" class="select-auto" aria-label="Filtrar por curso">
             <option value="">Todos os cursos</option>
-            ${courses.map((c) => `<option value="${c.id}">Curso: ${esc(c.name)} (${esc(c.code)})</option>`).join("")}
+            ${courses.map((c) => `<option value="${c.id}">Curso: ${esc(c.display_name || c.name)} (${esc(c.code)})</option>`).join("")}
           </select>`
         : ""}
       ${resource.nosearch ? "" : '<input id="q" type="search" placeholder="Pesquisar…" aria-label="Pesquisar">'}
@@ -255,7 +389,7 @@ export async function renderListPage(key, resources) {
       const body = rows
         .map((row) => {
           const cells = resource.cols
-            .map(([field, , fn]) => `<td>${esc(fn ? fn(row[field]) : row[field])}</td>`)
+            .map(([field, , fn]) => `<td>${esc(fn ? fn(row[field], row) : row[field])}</td>`)
             .join("");
           const extras = (resource.extra || [])
             .map(([label, , allowedRoles, condition], index) => {

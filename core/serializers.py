@@ -64,14 +64,33 @@ class CourseSerializer(serializers.ModelSerializer):
         required=False,
     )
     coordinator_name = serializers.CharField(source="coordinator.first_name", read_only=True, default="")
+    period_label = serializers.CharField(read_only=True)
+    display_name = serializers.CharField(read_only=True)
+    allowed_slots = serializers.PrimaryKeyRelatedField(
+        many=True, queryset=Slot.objects.all(), required=False
+    )
+    allowed_slots_count = serializers.SerializerMethodField()
 
     class Meta:
         model = Course
-        fields = ["id", "name", "code", "description", "coordinator", "coordinator_name", "is_active"]
+        fields = [
+            "id", "name", "period", "period_label", "display_name", "code", "description",
+            "coordinator", "coordinator_name", "allowed_slots", "allowed_slots_count", "is_active",
+        ]
+
+    def get_allowed_slots_count(self, obj):
+        return obj.allowed_slots.count()
+
+    def validate_allowed_slots(self, slots):
+        if any(not sl.is_active for sl in slots):
+            raise serializers.ValidationError("Há horários inativos na seleção.")
+        return slots
 
 
 class SubjectSerializer(serializers.ModelSerializer):
-    course_name = serializers.CharField(source="course.name", read_only=True)
+    course_name = serializers.CharField(source="course.display_name", read_only=True)
+    course_period = serializers.IntegerField(source="course.period", read_only=True)
+    course_period_label = serializers.CharField(source="course.period_label", read_only=True)
     professors = serializers.PrimaryKeyRelatedField(many=True, read_only=True)
     preferred_days = serializers.ListField(
         child=serializers.IntegerField(min_value=0, max_value=5),
@@ -81,8 +100,9 @@ class SubjectSerializer(serializers.ModelSerializer):
     class Meta:
         model = Subject
         fields = [
-            "id", "name", "code", "course", "course_name", "student_count",
-            "weekly_lessons", "lesson_minutes", "preferred_days", "professors", "is_active",
+            "id", "name", "nickname", "code", "course", "course_name", "course_period", "course_period_label",
+            "student_count", "weekly_lessons", "min_consecutive", "max_consecutive",
+            "lesson_minutes", "preferred_days", "professors", "is_active",
         ]
 
     def validate_course(self, course):
@@ -90,6 +110,20 @@ class SubjectSerializer(serializers.ModelSerializer):
         if user.role == User.Role.COORDINATOR and course.coordinator_id != user.id:
             raise serializers.ValidationError("Este curso não está sob sua responsabilidade.")
         return course
+
+    def validate(self, data):
+        weekly = data.get("weekly_lessons", getattr(self.instance, "weekly_lessons", 1))
+        min_c = data.get("min_consecutive", getattr(self.instance, "min_consecutive", 1))
+        max_c = data.get("max_consecutive", getattr(self.instance, "max_consecutive", None))
+        if min_c is not None and weekly is not None and min_c > weekly:
+            raise serializers.ValidationError(
+                {"min_consecutive": "O mínimo de aulas unidas não pode exceder as aulas por semana."}
+            )
+        if max_c is not None and min_c is not None and max_c < min_c:
+            raise serializers.ValidationError(
+                {"max_consecutive": "O máximo de aulas unidas deve ser maior ou igual ao mínimo."}
+            )
+        return data
 
 
 class ProfessorSerializer(serializers.ModelSerializer):
@@ -106,7 +140,7 @@ class ProfessorSerializer(serializers.ModelSerializer):
     class Meta:
         model = Professor
         fields = [
-            "id", "full_name", "email", "user_role", "password",
+            "id", "full_name", "nickname", "email", "user_role", "password",
             "institutional_id", "max_weekly_hours", "subjects",
             "availability_count", "availability_slots", "is_active",
         ]
@@ -203,7 +237,7 @@ class SlotSerializer(serializers.ModelSerializer):
 class ScheduleProposalSerializer(serializers.ModelSerializer):
     createdAt = serializers.DateTimeField(source="created_at", read_only=True)
     by = serializers.CharField(source="by_name", read_only=True)
-    course_name = serializers.CharField(source="course.name", read_only=True, default="")
+    course_name = serializers.CharField(source="course.display_name", read_only=True, default="")
 
     class Meta:
         model = ScheduleProposal

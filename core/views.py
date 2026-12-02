@@ -154,11 +154,11 @@ class UserViewSet(Base):
 
 class CourseViewSet(Base):
     serializer_class = CourseSerializer
-    search_fields = ["name", "code"]
+    search_fields = ["name", "period", "code"]
     write_roles = (C,)
 
     def get_queryset(self):
-        qs = Course.objects.select_related("coordinator").order_by("name")
+        qs = Course.objects.select_related("coordinator").prefetch_related("allowed_slots").order_by("name", "period")
         user = self.request.user
         return qs.filter(coordinator=user) if user.role == C else qs
 
@@ -170,10 +170,27 @@ class CourseViewSet(Base):
         user = self.request.user
         serializer.save(coordinator=user) if user.role == C else serializer.save()
 
+    @action(detail=True, methods=["get", "put"], url_path="slots", permission_classes=[MgrOrCoord])
+    def slots(self, request, pk=None):
+        """Consulta ou define os horários permitidos (slots) da turma/curso."""
+        course = self.get_object()
+        if request.method == "GET":
+            return Response({"slots": sorted(course.allowed_slots.values_list("id", flat=True))})
+        if request.user.role == C and course.coordinator_id != request.user.id:
+            raise PermissionDenied("Você só pode configurar horários de cursos sob sua coordenação.")
+        ids = request.data.get("slots")
+        if not isinstance(ids, list) or not all(isinstance(i, int) and not isinstance(i, bool) for i in ids):
+            return Response({"slots": "Envie uma lista de ids."}, status=400)
+        valid = set(Slot.objects.filter(id__in=ids, is_active=True).values_list("id", flat=True))
+        if valid != set(ids):
+            return Response({"slots": "Há horários inválidos ou inativos."}, status=400)
+        course.allowed_slots.set(valid)
+        return Response({"slots": sorted(valid)})
+
 
 class SubjectViewSet(Base):
     serializer_class = SubjectSerializer
-    search_fields = ["name", "code", "course__name"]
+    search_fields = ["name", "nickname", "code", "course__name", "course__period"]
     write_roles = (C,)
 
     def get_queryset(self):
@@ -193,8 +210,8 @@ class SubjectViewSet(Base):
 
 class ProfessorViewSet(Base):
     serializer_class = ProfessorSerializer
-    search_fields = ["user__first_name", "user__email", "institutional_id"]
-    write_roles = (M,)  # contas de professor: só o gestor; coordenador apenas atribui disciplinas
+    search_fields = ["user__first_name", "nickname", "user__email", "institutional_id"]
+    write_roles = (M,)  # contas de professor: só o gestor; coordenador atribui disciplinas e disponibilidade
 
     def get_queryset(self):
         qs = (
@@ -210,10 +227,28 @@ class ProfessorViewSet(Base):
     def perform_destroy(self, instance):
         instance.user.delete()  # remove também o perfil de professor e sua disponibilidade
 
-    @action(detail=True, methods=["get"], url_path="availability")
+    @action(detail=True, methods=["get", "put"], url_path="availability", permission_classes=[IsAuthenticated])
+    @transaction.atomic
     def availability(self, request, pk=None):
         professor = self.get_object()
-        return Response({"slots": list(professor.availability.values_list("slot_id", flat=True))})
+        if request.method == "GET":
+            return Response({"slots": sorted(professor.availability.values_list("slot_id", flat=True))})
+        if request.user.role not in (M, C):
+            raise PermissionDenied("Apenas gestor ou coordenador podem alterar a disponibilidade de outro docente.")
+        if not professor.is_active:
+            return Response({"detail": "Professor inativo."}, status=400)
+        ids = request.data.get("slots")
+        if not isinstance(ids, list) or not all(isinstance(i, int) and not isinstance(i, bool) for i in ids):
+            return Response({"slots": "Envie uma lista de ids."}, status=400)
+        valid = set(Slot.objects.filter(id__in=ids, is_active=True).values_list("id", flat=True))
+        if valid != set(ids):
+            return Response({"slots": "Há horários inválidos ou inativos."}, status=400)
+        professor.availability.exclude(slot_id__in=valid).delete()
+        existing = set(professor.availability.values_list("slot_id", flat=True))
+        Availability.objects.bulk_create(
+            [Availability(professor=professor, slot_id=slot_id) for slot_id in valid - existing]
+        )
+        return Response({"slots": sorted(valid)})
 
     @action(detail=True, methods=["put"], url_path="subjects", permission_classes=[MgrOrCoord])
     def assign(self, request, pk=None):
@@ -255,6 +290,7 @@ class SlotViewSet(Base):
         instance = serializer.save()
         if not instance.is_active:
             Availability.objects.filter(slot=instance).delete()
+            instance.allowed_courses.clear()
 
 
 class MyAvailability(APIView):

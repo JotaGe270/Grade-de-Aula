@@ -2,12 +2,14 @@ import { api, errText, setOnUnauthorized, state } from "./api.js";
 import {
   openAssignSubjectsDialog,
   openAvailabilityDialog,
+  openCourseSlotsDialog,
   renderListPage,
 } from "./crud.js";
 import { renderAllocationPage } from "./pages/allocation.js";
 import { renderAvailabilityPage } from "./pages/availability.js";
 import { renderDashboard } from "./pages/dashboard.js";
 import { renderMyGridPage } from "./pages/mygrid.js";
+import { renderReportsPage } from "./pages/reports.js";
 import { NAV_BY_ROLE, buildResources } from "./resources.js";
 import { $, BRAND_LOGO_SVG, ROLES, esc, initPasswordToggles, renderPasswordInput, toast } from "./ui.js";
 
@@ -58,6 +60,7 @@ async function navigate(key) {
     if (key === "dash") await renderDashboard();
     else if (key === "avail") await renderAvailabilityPage();
     else if (key === "alloc") await renderAllocationPage();
+    else if (key === "reports") await renderReportsPage();
     else if (key === "mygrid") await renderMyGridPage();
     else await renderListPage(key, resources);
   } catch (e) {
@@ -66,9 +69,12 @@ async function navigate(key) {
 }
 
 resources = buildResources({
-  onShowAvailability: openAvailabilityDialog,
+  onShowAvailability: (prof, done) =>
+    openAvailabilityDialog(prof, done || (() => navigate("users"))),
   onAssignSubjects: (prof, done) =>
     openAssignSubjectsDialog(prof, done || (() => navigate("users"))),
+  onEditCourseSlots: (course, done) =>
+    openCourseSlotsDialog(course, done || (() => navigate("courses"))),
 });
 
 function openPasswordDialog() {

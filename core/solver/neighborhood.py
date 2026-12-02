@@ -1,8 +1,10 @@
+import math
 from collections import defaultdict
+from .evaluator import _contiguous_run_lengths
 
 
 def find_suboptimal_demands(solver, state):
-    """Identifica índices de aulas não alocadas, não geminadas ou fora do dia preferido."""
+    """Identifica índices de aulas não alocadas, fora de min/max unidas, não geminadas ou fora do dia preferido."""
     flagged = []
     for idx, assignment in enumerate(state):
         if assignment is None:
@@ -13,46 +15,80 @@ def find_suboptimal_demands(solver, state):
             if pref and solver.slots[assignment[1]]["weekday"] not in pref:
                 flagged.append(idx)
 
-    for d_indices in solver.demands_by_subject.values():
+    for sid, d_indices in solver.demands_by_subject.items():
         if len(d_indices) < 2:
             continue
         assigned = [(d, solver.slot_day_index[state[d][1]]) for d in d_indices if state[d] is not None]
         if len(assigned) < 2:
             continue
-        days = {pos[0] for _, pos in assigned}
-        if len(days) > 1:
+        subj = solver.subjects[sid]
+        min_c = max(1, int(subj.get("min_consecutive") or 1))
+        raw_max_c = subj.get("max_consecutive")
+        max_c = int(raw_max_c) if raw_max_c is not None else None
+        effective_max = max(
+            1,
+            min(solver.max_slots_in_a_day, max_c) if max_c is not None else solver.max_slots_in_a_day,
+        )
+        min_days_needed = max(1, math.ceil(len(assigned) / effective_max))
+
+        by_day = defaultdict(list)
+        for _, (day, pos) in assigned:
+            by_day[day].append(pos)
+
+        is_bad = len(by_day) > min_days_needed
+        if not is_bad:
+            for pos_list in by_day.values():
+                pos_list.sort()
+                if len(pos_list) > 1 and (pos_list[-1] - pos_list[0] + 1) > len(pos_list):
+                    is_bad = True
+                    break
+                if min_c > 1 and any(r < min_c for r in _contiguous_run_lengths(pos_list)):
+                    is_bad = True
+                    break
+                if max_c is not None and len(pos_list) > max_c:
+                    is_bad = True
+                    break
+        if is_bad:
             flagged.extend(d_indices)
-        else:
-            positions = sorted(pos[1] for _, pos in assigned)
-            if positions[-1] - positions[0] + 1 > len(positions):
-                flagged.extend(d_indices)
     return list(set(flagged))
 
 
 def _pick_consecutive_or_random_pair(solver, state, d1, sid1, pairs1):
+    subj = solver.subjects[sid1]
+    raw_max_c = subj.get("max_consecutive")
+    max_c = int(raw_max_c) if raw_max_c is not None else None
+
     sibling_indices = [
         idx for idx in solver.demands_by_subject[sid1]
         if idx != d1 and state[idx] is not None
     ]
     if sibling_indices and solver.rng.random() < 0.55:
-        sib_idx = solver.rng.choice(sibling_indices)
-        sib_pid, sib_slot = state[sib_idx]
-        sib_day, sib_pos = solver.slot_day_index[sib_slot]
-        day_slots = solver.slots_by_day[sib_day]
-        sib_ov = solver.overlapping_slots.get(sib_slot, {sib_slot})
+        day_counts = defaultdict(int)
+        for idx in sibling_indices:
+            day_counts[solver.slot_day_index[state[idx][1]][0]] += 1
+        eligible_siblings = [
+            idx for idx in sibling_indices
+            if max_c is None or day_counts[solver.slot_day_index[state[idx][1]][0]] < max_c
+        ]
+        if eligible_siblings:
+            sib_idx = solver.rng.choice(eligible_siblings)
+            sib_pid, sib_slot = state[sib_idx]
+            sib_day, sib_pos = solver.slot_day_index[sib_slot]
+            day_slots = solver.slots_by_day[sib_day]
+            sib_ov = solver.overlapping_slots.get(sib_slot, {sib_slot})
 
-        adj_candidates = []
-        for adj_pos in (sib_pos - 1, sib_pos + 1):
-            if 0 <= adj_pos < len(day_slots):
-                adj_slot = day_slots[adj_pos]
-                if adj_slot in sib_ov:
-                    continue
-                if (sib_pid, adj_slot) in pairs1:
-                    adj_candidates.append((sib_pid, adj_slot))
-                else:
-                    adj_candidates.extend((p, sl) for (p, sl) in pairs1 if sl == adj_slot)
-        if adj_candidates:
-            return solver.rng.choice(adj_candidates)
+            adj_candidates = []
+            for adj_pos in (sib_pos - 1, sib_pos + 1):
+                if 0 <= adj_pos < len(day_slots):
+                    adj_slot = day_slots[adj_pos]
+                    if adj_slot in sib_ov:
+                        continue
+                    if (sib_pid, adj_slot) in pairs1:
+                        adj_candidates.append((sib_pid, adj_slot))
+                    else:
+                        adj_candidates.extend((p, sl) for (p, sl) in pairs1 if sl == adj_slot)
+            if adj_candidates:
+                return solver.rng.choice(adj_candidates)
 
     return solver.rng.choice(pairs1)
 

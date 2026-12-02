@@ -417,4 +417,74 @@ class HybridSolverAndScheduleTests(APITestCase):
 
         self.assertEqual(ScheduleProposal.objects.filter(status="published").count(), 10)
 
+    def test_pdf2_eds_three_periods_joint_generation_and_min_max_consecutive(self):
+        """
+        Valida o cenário completo do PDF 2 (3 turmas de EDS — 2º, 4º e 6º períodos, 10 professores,
+        19 alocações / 60 aulas, slots permitidos Seg–Sex, Min Unidas / Max Unidas).
+        """
+        from collections import defaultdict
+        from django.core.management import call_command
+
+        ScheduleProposal.objects.all().delete()
+        Availability.objects.all().delete()
+        Subject.objects.all().delete()
+        Course.objects.all().delete()
+        Professor.objects.all().delete()
+        Slot.objects.all().delete()
+        call_command("seed_demo", force=True)
+
+        coord3 = User.objects.get(email="coord3@demo.com")
+        self.as_(coord3)
+
+        for algo in ("hybrid", "sa", "tabu"):
+            r = self.client.post(
+                "/api/schedules/generate/",
+                {"algorithm": algo, "course_id": None, "seed": 42},
+                format="json",
+            )
+            self.assertEqual(r.status_code, 201, r.data)
+            data = r.data
+            self.assertEqual(data["total"], 60)
+            self.assertEqual(len(data["alloc"]), 60, f"[{algo}] pendências: {data['pending']}")
+            self.assertEqual(len(data["pending"]), 0)
+            self.assertEqual(data["metrics"]["hard_conflicts"], 0)
+            self.assertEqual(data["metrics"]["consecutive_min_violations"], 0, f"[{algo}] min violations")
+            self.assertEqual(data["metrics"]["consecutive_max_violations"], 0, f"[{algo}] max violations")
+
+            # Nenhuma aula alocada no Sábado (weekday == 5), respeitando allowed_slots de EDS-2/4/6
+            self.assertTrue(all(0 <= item["weekday"] <= 4 for item in data["alloc"]))
+
+            # Sem conflito de professor ou de turma no mesmo slot, e 100% dentro da disponibilidade
+            seen_prof_slot = set()
+            seen_course_slot = set()
+            by_subject_day = defaultdict(lambda: defaultdict(list))
+            for item in data["alloc"]:
+                pid, sid, cid = item["professorId"], item["slotId"], item["courseId"]
+                self.assertTrue(Availability.objects.filter(professor_id=pid, slot_id=sid).exists())
+                self.assertNotIn((pid, sid), seen_prof_slot)
+                self.assertNotIn((cid, sid), seen_course_slot)
+                seen_prof_slot.add((pid, sid))
+                seen_course_slot.add((cid, sid))
+                by_subject_day[item["code"]][item["weekday"]].append(item["start"])
+
+            # Engenharia de Requisitos (EDS4-ENGREQ): 4 aulas com Min=2, Max=2 -> exatamente 2 dias de 2 aulas
+            engreq_days = by_subject_day["EDS4-ENGREQ"]
+            self.assertEqual(len(engreq_days), 2, f"[{algo}] EDS4-ENGREQ dias: {dict(engreq_days)}")
+            self.assertTrue(all(len(v) == 2 for v in engreq_days.values()))
+
+            # Publicar proposta conjunta (no último modo) deve funcionar sem conflito e arquivar propostas individuais antigas
+            if algo == "hybrid":
+                # Primeiro gera e publica uma proposta individual de EDS-2
+                r_single = self.client.post(
+                    "/api/schedules/generate/",
+                    {"algorithm": "hybrid", "course_id": Course.objects.get(code="EDS-2").id, "seed": 42},
+                    format="json",
+                )
+                self.assertEqual(self.client.post(f"/api/schedules/{r_single.data['id']}/publish/").status_code, 200)
+                # Publicar a proposta conjunta deve arquivar a individual de EDS-2 sem conflito falso
+                pub_all = self.client.post(f"/api/schedules/{data['id']}/publish/")
+                self.assertEqual(pub_all.status_code, 200, pub_all.data)
+                self.assertEqual(ScheduleProposal.objects.get(pk=r_single.data["id"]).status, "archived")
+                self.assertEqual(ScheduleProposal.objects.get(pk=data["id"]).status, "published")
+
 

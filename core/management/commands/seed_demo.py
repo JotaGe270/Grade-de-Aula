@@ -5,16 +5,32 @@ from core.models import *
 
 DEMO_PASSWORD = "Demo@12345"  # senha padrão das contas nativas
 
+EDS_PROF_EMAILS = (
+    "eds.joao@demo.com",
+    "eds.maria@demo.com",
+    "eds.ina@demo.com",
+    "eds.diana@demo.com",
+    "eds.ana@demo.com",
+    "eds.sebastiao@demo.com",
+    "eds.mara@demo.com",
+    "eds.carolina@demo.com",
+    "eds.lucas@demo.com",
+    "eds.antonio@demo.com",
+)
+
 NATIVE_EMAILS = (
     "gestor@demo.com",
     "coord@demo.com",
     "coord2@demo.com",
+    "coord3@demo.com",
     *(f"prof{i}@demo.com" for i in range(1, 19)),
+    *EDS_PROF_EMAILS,
 )
 
 
 def seed_native_data(preserve_schedules=False):
-    # Remove quaisquer outras contas que não sejam as 21 contas nativas (1 gestor, 2 coordenadores, 18 professores)
+    # Remove quaisquer outras contas que não sejam as 32 contas nativas
+    # (1 gestor, 3 coordenadores, 18 professores base + 10 professores do cenário EDS)
     User.objects.exclude(email__in=NATIVE_EMAILS).delete()
     Professor.objects.exclude(user__email__in=NATIVE_EMAILS).delete()
 
@@ -31,11 +47,13 @@ def seed_native_data(preserve_schedules=False):
     # 1 Conta de Gestor
     mk("gestor@demo.com", "Gestor Demo", "manager")
 
-    # 2 Contas de Coordenador:
-    # - coord@demo.com: 2 cursos (SI e CC)
-    # - coord2@demo.com: 1 só curso (ES)
+    # 3 Contas de Coordenador:
+    # - coord@demo.com: SI (1º e 2º Semestre) e CC (1º e 2º Semestre)
+    # - coord2@demo.com: ES (1º e 2º Semestre)
+    # - coord3@demo.com: EDS (2º, 4º e 6º Semestre — cenário de teste de Heurísticas/Metaheurísticas)
     coord = mk("coord@demo.com", "Coordenadora Demo", "coordinator")
     coord2 = mk("coord2@demo.com", "Roberto Almeida", "coordinator")
+    coord3 = mk("coord3@demo.com", "Coordenador EDS", "coordinator")
 
     # Coordenadora 1 também pode dar aulas (possui perfil Professor)
     coord_prof, _ = Professor.objects.update_or_create(
@@ -73,20 +91,32 @@ def seed_native_data(preserve_schedules=False):
         )
         profs.append(p)
 
-    # Coordenadora 1 (coord@demo.com) responsável por 2 cursos (SI e CC)
+    # Coordenadora 1 (coord@demo.com) responsável por SI e CC (1º e 2º Semestre)
     c_si, _ = Course.objects.update_or_create(
         code="SI",
-        defaults=dict(name="Sistemas de Informação", coordinator=coord, is_active=True),
+        defaults=dict(name="Sistemas de Informação", period=1, coordinator=coord, is_active=True),
+    )
+    Course.objects.update_or_create(
+        code="SI-2",
+        defaults=dict(name="Sistemas de Informação", period=2, coordinator=coord, is_active=True),
     )
     c_cc, _ = Course.objects.update_or_create(
         code="CC",
-        defaults=dict(name="Ciência da Computação", coordinator=coord, is_active=True),
+        defaults=dict(name="Ciência da Computação", period=1, coordinator=coord, is_active=True),
+    )
+    Course.objects.update_or_create(
+        code="CC-2",
+        defaults=dict(name="Ciência da Computação", period=2, coordinator=coord, is_active=True),
     )
 
-    # Coordenador 2 (coord2@demo.com) responsável por 1 só curso (ES)
+    # Coordenador 2 (coord2@demo.com) responsável por ES (1º e 2º Semestre)
     c_es, _ = Course.objects.update_or_create(
         code="ES",
-        defaults=dict(name="Engenharia de Software", coordinator=coord2, is_active=True),
+        defaults=dict(name="Engenharia de Software", period=1, coordinator=coord2, is_active=True),
+    )
+    Course.objects.update_or_create(
+        code="ES-2",
+        defaults=dict(name="Engenharia de Software", period=2, coordinator=coord2, is_active=True),
     )
 
     si_subjects_spec = [
@@ -222,14 +252,113 @@ def seed_native_data(preserve_schedules=False):
             avail_objs.append(Availability(professor=prof, slot=days[d][t]))
 
     Availability.objects.bulk_create(avail_objs)
+
+    # ---- Cenário de Teste de Heurísticas e Metaheurísticas (EDS — 2º, 4º e 6º períodos) ----
+    weekday_slots = [days[d][t] for d in range(5) for t in range(4)]
+
+    c_eds2, _ = Course.objects.update_or_create(
+        code="EDS-2",
+        defaults=dict(name="EDS", period=2, coordinator=coord3, is_active=True),
+    )
+    c_eds4, _ = Course.objects.update_or_create(
+        code="EDS-4",
+        defaults=dict(name="EDS", period=4, coordinator=coord3, is_active=True),
+    )
+    c_eds6, _ = Course.objects.update_or_create(
+        code="EDS-6",
+        defaults=dict(name="EDS", period=6, coordinator=coord3, is_active=True),
+    )
+    for c_eds in (c_eds2, c_eds4, c_eds6):
+        c_eds.allowed_slots.set(weekday_slots)
+
+    eds_prof_specs = [
+        ("joao", "eds.joao@demo.com", "João", "Jão", {(d, t) for d in (0, 1, 2) for t in range(4)}),
+        ("maria", "eds.maria@demo.com", "Maria", "Maria", {(1, t) for t in range(4)}),
+        ("ina", "eds.ina@demo.com", "Iná", "Iná", {(2, t) for t in range(4)}),
+        ("diana", "eds.diana@demo.com", "Diana", "Diana", {(3, t) for t in range(4)}),
+        ("ana", "eds.ana@demo.com", "Ana", "Ana", {(4, t) for t in range(4)}),
+        ("sebastiao", "eds.sebastiao@demo.com", "Sebastião", "Tião", {(4, t) for t in range(4)}),
+        ("mara", "eds.mara@demo.com", "Mara", "Mara", {(d, t) for d in range(5) for t in range(4)}),
+        ("carolina", "eds.carolina@demo.com", "Carolina", "Carol", {(d, t) for d in range(5) for t in range(4)}),
+        ("lucas", "eds.lucas@demo.com", "Lucas", "Lucas", {(d, t) for d in range(5) for t in range(4)}),
+        ("antonio", "eds.antonio@demo.com", "Antônio João", "Antônio", {(d, t) for d in range(5) for t in range(4)}),
+    ]
+    eds_profs = {}
+    for idx, (key, email, name, nick, _) in enumerate(eds_prof_specs, start=1):
+        u = mk(email, name, "professor")
+        p, _ = Professor.objects.update_or_create(
+            user=u,
+            defaults=dict(
+                nickname=nick,
+                institutional_id=f"DOC-EDS-{idx:02d}",
+                max_weekly_hours=20,
+                is_active=True,
+            ),
+        )
+        eds_profs[key] = p
+
+    eds_alloc_specs = [
+        # Segundo período de EDS (20 aulas)
+        (c_eds2, "EDS2-ALG", "Álgebra Linear", "Algebra", "joao", 4, 2, 4),
+        (c_eds2, "EDS2-APMA", "Atividades Práticas MA", "AptaMA", "maria", 4, 2, 4),
+        (c_eds2, "EDS2-FIS", "Física Experimental", "Física", "ina", 4, 2, 4),
+        (c_eds2, "EDS2-ING", "Inglês", "Inglês", "diana", 4, 2, 4),
+        (c_eds2, "EDS2-LPI", "Linguagem de Programação I", "LPI", "ana", 2, 2, 2),
+        (c_eds2, "EDS2-PE", "Probabilidade e Estatística", "PE", "sebastiao", 2, 2, 2),
+        # Quarto período de EDS (20 aulas)
+        (c_eds4, "EDS4-APDH", "Atividades Práticas DH", "AptaDH", "mara", 4, 2, 4),
+        (c_eds4, "EDS4-CAED", "Complexidade de Algoritmos", "CAED", "carolina", 4, 2, 4),
+        (c_eds4, "EDS4-DSWEB", "Desenvolvimento de Software - WEB", "DSWeb", "lucas", 4, 2, 4),
+        (c_eds4, "EDS4-ENGREQ", "Engenharia de Requisitos", "EngReq", "antonio", 4, 2, 2),
+        (c_eds4, "EDS4-GBD", "Gerenciamento de Banco de Dados", "GBD", "lucas", 2, 2, 2),
+        (c_eds4, "EDS4-SO", "Sistemas Operacionais", "SO", "carolina", 2, 2, 4),
+        # Sexto período de EDS (20 aulas)
+        (c_eds6, "EDS6-MICRO", "Arquitetura de Microsserviços", "Micro", "lucas", 4, 2, 4),
+        (c_eds6, "EDS6-EPF", "Elaboração de Projeto Final", "EPF", "carolina", 4, 2, 4),
+        (c_eds6, "EDS6-GP", "Gerenciamento de Projetos", "GP", "mara", 2, 2, 2),
+        (c_eds6, "EDS6-LPD", "Laboratório de Programação e Desenvolvimento", "LPD", "antonio", 4, 2, 4),
+        (c_eds6, "EDS6-DEVOPS", "Melhores Práticas de DevOps", "DevOps", "mara", 2, 2, 2),
+        (c_eds6, "EDS6-TMS", "Teste e Manutenção de Software", "TMS", "carolina", 2, 2, 2),
+        (c_eds6, "EDS6-ALG", "Álgebra Linear", "Algebra", "mara", 2, 2, 2),
+    ]
+    eds_subjects_by_prof = {key: [] for key in eds_profs}
+    for course_obj, code, name, nick, prof_key, lessons, min_c, max_c in eds_alloc_specs:
+        s, _ = Subject.objects.update_or_create(
+            code=code,
+            defaults=dict(
+                name=name,
+                nickname=nick,
+                course=course_obj,
+                weekly_lessons=lessons,
+                min_consecutive=min_c,
+                max_consecutive=max_c,
+                lesson_minutes=60,
+                student_count=35,
+                preferred_days=[],
+                is_active=True,
+            ),
+        )
+        eds_subjects_by_prof[prof_key].append(s)
+
+    for prof_key, subjs in eds_subjects_by_prof.items():
+        eds_profs[prof_key].subjects.set(subjs)
+
+    Availability.objects.filter(professor__in=eds_profs.values()).delete()
+    eds_avail_objs = []
+    for key, _, _, _, coords in eds_prof_specs:
+        prof = eds_profs[key]
+        for d, t in sorted(coords):
+            eds_avail_objs.append(Availability(professor=prof, slot=days[d][t]))
+    Availability.objects.bulk_create(eds_avail_objs)
+
     if not preserve_schedules:
         ScheduleProposal.objects.all().delete()
 
 
 class Command(BaseCommand):
     help = (
-        "Garante os dados nativos do sistema: 1 gestor, 2 coordenadores (1 com 2 cursos: SI e CC; "
-        "1 com 1 curso: ES) e 18 professores com horários e disponibilidades."
+        "Garante os dados nativos do sistema: 1 gestor, 3 coordenadores (SI+CC, ES e EDS 2º/4º/6º) "
+        "e 28 professores (18 base + 10 cenário EDS) com horários e disponibilidades."
     )
 
     def add_arguments(self, p):
@@ -243,6 +372,6 @@ class Command(BaseCommand):
         seed_native_data(preserve_schedules=bool(o.get("preserve_schedules")))
 
         self.stdout.write(
-            f"OK. Contas nativas prontas: 1 gestor, 2 coordenadores (SI+CC e ES) e 18 professores.\n"
-            f"Logins: gestor@demo.com / coord@demo.com / coord2@demo.com / prof1@demo.com .. prof18@demo.com — senha {DEMO_PASSWORD}"
+            f"OK. Contas nativas prontas: 1 gestor, 3 coordenadores (SI+CC, ES e EDS) e 28 professores (18 base + 10 EDS).\n"
+            f"Logins: gestor@demo.com / coord@demo.com / coord2@demo.com / coord3@demo.com / prof1..18@demo.com / eds.*@demo.com — senha {DEMO_PASSWORD}"
         )

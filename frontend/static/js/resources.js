@@ -7,7 +7,7 @@ export const asProfessor = (row) => ({
   subjects: row.subjects || [],
 });
 
-export function buildResources({ onShowAvailability, onAssignSubjects }) {
+export function buildResources({ onShowAvailability, onAssignSubjects, onEditCourseSlots }) {
   return {
     users: {
       title: "Usuários",
@@ -19,7 +19,7 @@ export function buildResources({ onShowAvailability, onAssignSubjects }) {
         ["role", "Perfil", (v) => ROLES[v]],
       ],
       extra: [
-        ["Disponibilidade", (r) => onShowAvailability(asProfessor(r)), ["manager"], (r) => !!r.professor_id],
+        ["Disponibilidade", (r, done) => onShowAvailability(asProfessor(r), done), ["manager", "coordinator"], (r) => !!r.professor_id],
         ["Atribuir disciplinas", (r, done) => onAssignSubjects(asProfessor(r), done), ["coordinator"], (r) => !!r.professor_id],
       ],
       fields: [
@@ -35,12 +35,18 @@ export function buildResources({ onShowAvailability, onAssignSubjects }) {
       writeRoles: ["coordinator"],
       cols: [
         ["code", "Código"],
-        ["name", "Nome"],
+        ["display_name", "Curso"],
+        ["period", "Período", (v) => (v ? `${v}º Semestre` : "—")],
+        ["allowed_slots_count", "Slots", (v) => (v ? `${v} definidos` : "Todos")],
         ["coordinator_name", "Coordenador"],
       ],
+      extra: [
+        ["Slots da turma", (c, done) => onEditCourseSlots(c, done), ["coordinator", "manager"]],
+      ],
       fields: [
-        { k: "name", l: "Nome", req: true },
-        { k: "code", l: "Código", req: true },
+        { k: "name", l: "Nome do curso", req: true, ph: "Ex.: Sistemas de Informação" },
+        { k: "period", l: "Período (semestre)", t: "number", req: true, def: 1 },
+        { k: "code", l: "Código", req: true, ph: "Ex.: SI-1" },
         { k: "description", l: "Descrição", t: "textarea" },
         {
           k: "coordinator",
@@ -64,14 +70,18 @@ export function buildResources({ onShowAvailability, onAssignSubjects }) {
         ["course_name", "Curso"],
         ["student_count", "Alunos"],
         ["weekly_lessons", "Aulas/sem"],
+        ["min_consecutive", "Unidas (mín–máx)", (v, r) => `${v || 1}–${r.max_consecutive || "livre"}`],
         ["lesson_minutes", "Min/aula"],
       ],
       fields: [
         { k: "name", l: "Nome", req: true },
+        { k: "nickname", l: "Apelido (opcional)", ph: "Ex.: EngReq" },
         { k: "code", l: "Código", req: true },
-        { k: "course", l: "Curso", t: "select", src: "courses", lab: (c) => c.name, req: true },
+        { k: "course", l: "Curso", t: "select", src: "courses", lab: (c) => c.display_name || c.name, req: true },
         { k: "student_count", l: "Número de alunos previstos", t: "number", req: true, def: 30 },
-        { k: "weekly_lessons", l: "Aulas por semana", t: "number", req: true, def: 1 },
+        { k: "weekly_lessons", l: "Aulas por semana", t: "number", req: true, def: 2 },
+        { k: "min_consecutive", l: "Mínimo de aulas unidas", t: "number", req: true, def: 1 },
+        { k: "max_consecutive", l: "Máximo de aulas unidas (opcional)", t: "number", nullable: true, ph: "Em branco = sem limite" },
         { k: "lesson_minutes", l: "Duração da aula (min)", t: "number", req: true, def: 60 },
         { k: "preferred_days", l: "Dias preferidos (opcional)", t: "multi", o: DAYS.map((d, i) => [i, d]) },
       ],
@@ -87,11 +97,12 @@ export function buildResources({ onShowAvailability, onAssignSubjects }) {
         ["availability_count", "Horários disponíveis"],
       ],
       extra: [
-        ["Disponibilidade", (p) => onShowAvailability(p), ["manager"]],
-        ["Atribuir disciplinas", (p) => onAssignSubjects(p), ["coordinator"]],
+        ["Disponibilidade", (p, done) => onShowAvailability(p, done), ["manager", "coordinator"]],
+        ["Atribuir disciplinas", (p, done) => onAssignSubjects(p, done), ["coordinator"]],
       ],
       fields: [
         { k: "full_name", l: "Nome completo", req: true },
+        { k: "nickname", l: "Apelido (opcional)", ph: "Ex.: Carol" },
         { k: "email", l: "E-mail", t: "email", req: true },
         { k: "password", l: "Senha inicial", t: "password", pw: true },
         { k: "institutional_id", l: "Identificador institucional" },
@@ -136,6 +147,7 @@ export function buildResources({ onShowAvailability, onAssignSubjects }) {
 export const NAV_BY_ROLE = {
   manager: [
     ["dash", "Início"],
+    ["reports", "Relatórios"],
     ["users", "Usuários"],
     ["slots", "Horários"],
   ],
@@ -143,6 +155,7 @@ export const NAV_BY_ROLE = {
     ["sec", "Coordenação"],
     ["dash", "Início"],
     ["alloc", "Alocação"],
+    ["reports", "Relatórios"],
     ["courses", "Meus cursos"],
     ["subjects", "Disciplinas"],
     ["users", "Usuários"],

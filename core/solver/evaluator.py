@@ -2,10 +2,25 @@ import math
 from collections import defaultdict
 
 
+def _contiguous_run_lengths(sorted_positions):
+    if not sorted_positions:
+        return []
+    runs = []
+    cur = 1
+    for prev, curr in zip(sorted_positions, sorted_positions[1:]):
+        if curr == prev + 1:
+            cur += 1
+        else:
+            runs.append(cur)
+            cur = 1
+    runs.append(cur)
+    return runs
+
+
 def evaluate_state_detailed(solver, state):
     """
     Calcula o custo total de um estado `state` (lista onde state[i] = (prof_id, slot_id) ou None).
-    Prioriza que aulas da mesma matéria fiquem no mesmo dia e em horários seguidos (geminadas).
+    Respeita min_consecutive / max_consecutive (aulas unidas) por disciplina e prioriza aulas geminadas.
     """
     unassigned = 0
     course_conflicts = 0
@@ -16,6 +31,8 @@ def evaluate_state_detailed(solver, state):
     split_prof_count = 0
     split_subject_days = 0
     non_consecutive_lessons = 0
+    consecutive_min_violations = 0
+    consecutive_max_violations = 0
     non_preferred_days = 0
     prof_gaps = 0
     load_balance_cost = 0.0
@@ -72,19 +89,37 @@ def evaluate_state_detailed(solver, state):
         if len(pset) > 1:
             split_prof_count += len(pset) - 1
 
-    for days_map in subj_day_indices.values():
+    for subj_id, days_map in subj_day_indices.items():
+        subj = solver.subjects[subj_id]
+        min_c = max(1, int(subj.get("min_consecutive") or 1))
+        raw_max_c = subj.get("max_consecutive")
+        max_c = int(raw_max_c) if raw_max_c is not None else None
+
         total_alloc_for_subj = sum(len(pos_list) for pos_list in days_map.values())
+        effective_max_per_day = max(
+            1,
+            min(solver.max_slots_in_a_day, max_c) if max_c is not None else solver.max_slots_in_a_day,
+        )
+
         if total_alloc_for_subj > 1:
-            min_days_needed = max(1, math.ceil(total_alloc_for_subj / max(1, solver.max_slots_in_a_day)))
+            min_days_needed = max(1, math.ceil(total_alloc_for_subj / effective_max_per_day))
             if len(days_map) > min_days_needed:
                 split_subject_days += len(days_map) - min_days_needed
 
-            for pos_list in days_map.values():
-                if len(pos_list) > 1:
-                    pos_list.sort()
-                    gaps = (pos_list[-1] - pos_list[0] + 1) - len(pos_list)
-                    if gaps > 0:
-                        non_consecutive_lessons += gaps
+        for pos_list in days_map.values():
+            pos_list.sort()
+            if len(pos_list) > 1:
+                gaps = (pos_list[-1] - pos_list[0] + 1) - len(pos_list)
+                if gaps > 0:
+                    non_consecutive_lessons += gaps
+
+            if min_c > 1 and total_alloc_for_subj >= min_c:
+                for run_len in _contiguous_run_lengths(pos_list):
+                    if run_len < min_c:
+                        consecutive_min_violations += min_c - run_len
+
+            if max_c is not None and len(pos_list) > max_c:
+                consecutive_max_violations += len(pos_list) - max_c
 
     for days_map in prof_day_indices.values():
         for indices in days_map.values():
@@ -103,6 +138,8 @@ def evaluate_state_detailed(solver, state):
     soft_cost = (
         unqualified_count * solver.SOFT_UNQUALIFIED_PROF
         + split_prof_count * solver.SOFT_SPLIT_PROFESSOR
+        + consecutive_min_violations * solver.SOFT_CONSECUTIVE_MIN
+        + consecutive_max_violations * solver.SOFT_CONSECUTIVE_MAX
         + split_subject_days * solver.SOFT_SPLIT_SUBJECT_DAYS
         + non_consecutive_lessons * solver.SOFT_NON_CONSECUTIVE
         + non_preferred_days * solver.SOFT_NON_PREFERRED_DAY
@@ -121,6 +158,8 @@ def evaluate_state_detailed(solver, state):
         "unqualified_count": unqualified_count,
         "split_subject_days": split_subject_days,
         "non_consecutive_lessons": non_consecutive_lessons,
+        "consecutive_min_violations": consecutive_min_violations,
+        "consecutive_max_violations": consecutive_max_violations,
         "same_day_repeats": split_subject_days,
         "non_preferred_days": non_preferred_days,
         "prof_gaps": prof_gaps,

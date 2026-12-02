@@ -312,27 +312,42 @@ class BugRegressionTests(APITestCase):
         call_command("seed_demo", force=True)
 
         self.assertFalse(User.objects.filter(email="extra_invalido@x.com").exists())
-        self.assertEqual(User.objects.count(), 21)
+        self.assertEqual(User.objects.count(), 32)
 
-        # 1 conta de gestor, 2 de coordenador e 18 de professor
+        # 1 conta de gestor, 3 de coordenador e 28 de professor (18 base + 10 cenário EDS)
         self.assertEqual(User.objects.filter(role="manager", is_active=True).count(), 1)
-        self.assertEqual(User.objects.filter(role="coordinator", is_active=True).count(), 2)
-        self.assertEqual(User.objects.filter(role="professor", is_active=True).count(), 18)
-        self.assertEqual(Professor.objects.filter(is_active=True, user__role="professor").count(), 18)
+        self.assertEqual(User.objects.filter(role="coordinator", is_active=True).count(), 3)
+        self.assertEqual(User.objects.filter(role="professor", is_active=True).count(), 28)
+        self.assertEqual(Professor.objects.filter(is_active=True, user__role="professor").count(), 28)
 
         mgr = User.objects.get(email="gestor@demo.com")
         coord1 = User.objects.get(email="coord@demo.com")
         coord2 = User.objects.get(email="coord2@demo.com")
+        coord3 = User.objects.get(email="coord3@demo.com")
 
-        # Coordenadora 1 com 2 cursos (SI e CC) e Coordenador 2 com 1 só curso (ES)
-        self.assertEqual(Course.objects.filter(coordinator=coord1, is_active=True).count(), 2)
-        self.assertEqual(Course.objects.filter(coordinator=coord2, is_active=True).count(), 1)
+        # Coordenadora 1 com 4 cursos (SI e CC — 1º e 2º Semestre),
+        # Coordenador 2 com 2 cursos (ES — 1º e 2º Semestre),
+        # Coordenador 3 com 3 turmas (EDS — 2º, 4º e 6º Semestre)
+        self.assertEqual(Course.objects.filter(coordinator=coord1, is_active=True).count(), 4)
+        self.assertEqual(Course.objects.filter(coordinator=coord2, is_active=True).count(), 2)
+        self.assertEqual(Course.objects.filter(coordinator=coord3, is_active=True).count(), 3)
+        self.assertEqual(
+            list(Course.objects.filter(coordinator__in=[coord1, coord2]).order_by("code").values_list("code", "name", "period")),
+            [
+                ("CC", "Ciência da Computação", 1),
+                ("CC-2", "Ciência da Computação", 2),
+                ("ES", "Engenharia de Software", 1),
+                ("ES-2", "Engenharia de Software", 2),
+                ("SI", "Sistemas de Informação", 1),
+                ("SI-2", "Sistemas de Informação", 2),
+            ],
+        )
 
-        # Dashboard do gestor reflete exatamente 2 coordenadores e 18 professores ativos
+        # Dashboard do gestor reflete exatamente 3 coordenadores e 28 professores ativos
         self.as_(mgr)
         mgr_cards = {c["label"]: c["value"] for c in self.client.get("/api/dashboard/").data["cards"]}
-        self.assertEqual(mgr_cards["Coordenadores"], 2)
-        self.assertEqual(mgr_cards["Professores ativos"], 18)
+        self.assertEqual(mgr_cards["Coordenadores"], 3)
+        self.assertEqual(mgr_cards["Professores ativos"], 28)
 
         # Coordenador 2 gera e publica a grade de Engenharia de Software (ES) com 100% de alocação
         self.as_(coord2)
