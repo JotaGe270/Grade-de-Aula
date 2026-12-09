@@ -51,14 +51,14 @@ pip install -r requirements.txt
 
 ### 3.3. Executar as migrações do banco de dados
 
-Cria/atualiza as tabelas necessárias no arquivo `db.sqlite3` (migrações `0001` a `0008`, incluindo período/semestre e slots permitidos por turma, apelidos de professores/disciplinas e regras de aulas unidas mín/máx) e popula as contas nativas em bancos novos:
+Cria/atualiza as tabelas necessárias no arquivo `db.sqlite3` (migrações `0001` a `0009`, incluindo período/semestre, slots permitidos e limite de horas semanais por curso/turma, apelidos de professores/disciplinas e regras de aulas unidas mín/máx) e popula as contas nativas em bancos novos:
 ```bash
 python manage.py migrate
 ```
 
 ### 3.4. Restaurar / sincronizar os dados nativos manualmente
 
-Se você atualizou um `db.sqlite3` já existente (por exemplo, após um `git pull` que trouxe o cenário `EDS`) ou deseja restaurar o estado inicial das **32 contas nativas** (1 gestor, 3 coordenadores — `SI`/`CC`, `ES` e `EDS` — e 28 professores, removendo contas extras e propostas antigas):
+Se você atualizou um `db.sqlite3` já existente (por exemplo, após um `git pull` que trouxe novas migrações, limites semanais de cursos ou o cenário `EDS`) ou deseja restaurar o estado inicial das **32 contas nativas** (1 gestor, 3 coordenadores — `SI`/`CC`, `ES` e `EDS` — e 28 professores, removendo contas extras e propostas antigas):
 ```bash
 python manage.py seed_demo
 ```
@@ -96,9 +96,9 @@ Todas as **32 contas nativas** do sistema utilizam a senha padrão:
 | Perfil | E-mail de Login | Nome | Descrição |
 | :--- | :--- | :--- | :--- |
 | **Gestor (1)** | `gestor@demo.com` | Gestor Demo | Cadastra coordenadores, professores e horários (`slots`); visualiza **Relatórios** |
-| **Coordenadora (4 turmas)** | `coord@demo.com` | Coordenadora Demo | Coordena `SI` (`SI`, `SI-2` — 1º e 2º Semestres) e `CC` (`CC`, `CC-2` — 1º e 2º Semestres); também possui perfil docente (`COORD-001`) |
-| **Coordenador (2 turmas)** | `coord2@demo.com` | Roberto Almeida | Coordena `ES` (`ES`, `ES-2` — 1º e 2º Semestres) |
-| **Coordenador EDS (3 turmas)** | `coord3@demo.com` | Coordenador EDS | Coordena o cenário de teste de Heurísticas/Metaheurísticas `EDS` (`EDS-2`, `EDS-4`, `EDS-6` — 2º, 4º e 6º Semestres, com slots permitidos de segunda a sexta e aulas unidas mín/máx) |
+| **Coordenadora (4 turmas)** | `coord@demo.com` | Coordenadora Demo | Coordena `SI` (`SI` com limite de 24h semanais, `SI-2` com 20h — 1º e 2º Semestres) e `CC` (`CC`, `CC-2` — 1º e 2º Semestres, 20h semanais); também possui perfil docente (`COORD-001`) |
+| **Coordenador (2 turmas)** | `coord2@demo.com` | Roberto Almeida | Coordena `ES` (`ES`, `ES-2` — 1º e 2º Semestres, limite de 20h semanais) |
+| **Coordenador EDS (3 turmas)** | `coord3@demo.com` | Coordenador EDS | Coordena o cenário de teste de Heurísticas/Metaheurísticas `EDS` (`EDS-2`, `EDS-4`, `EDS-6` — 2º, 4º e 6º Semestres, limite de 20h semanais, slots permitidos de segunda a sexta e aulas unidas mín/máx) |
 | **Professores base (18)** | `prof1@demo.com` até `prof18@demo.com` | Carlos Silva .. Thiago Moreira (`DOC-001` a `DOC-018`) | Consultam a grade publicada e gerenciam sua disponibilidade semanal (`prof1`–`prof8` atuam em `SI`/`CC`; `prof9`–`prof18` atuam em `ES`) |
 | **Professores EDS (10)** | `eds.joao@demo.com`, `eds.maria@demo.com`, `eds.ina@demo.com`, `eds.diana@demo.com`, `eds.ana@demo.com`, `eds.sebastiao@demo.com`, `eds.mara@demo.com`, `eds.carolina@demo.com`, `eds.lucas@demo.com`, `eds.antonio@demo.com` | João (`Jão`), Maria, Iná, Diana, Ana, Sebastião (`Tião`), Mara, Carolina (`Carol`), Lucas, Antônio João (`Antônio`) (`DOC-EDS-01` a `DOC-EDS-10`) | Docentes do cenário de teste `EDS` (2º, 4º e 6º Semestres, carga máx. 20h e disponibilidades específicas) |
 
@@ -115,7 +115,7 @@ python manage.py shell -c 'from core.models import User; User.objects.create_use
 
 | Comando | Descrição |
 | :--- | :--- |
-| `python manage.py test` | Executa a suíte modular de testes em `core/tests/` (API, permissões, serviços, motor de otimização e regressões) |
+| `python manage.py test` | Executa a suíte modular de testes em `core/tests/` (46 testes: API, permissões, limite semanal de cursos, serviços, motor de otimização/classificação por cores e regressões) |
 | `python manage.py seed_demo` | Restaura as 32 contas nativas, 9 turmas, disciplinas, slots e disponibilidades (limpando extras e propostas) |
 | `python manage.py seed_demo --preserve-schedules` | Ressincroniza os dados nativos preservando as propostas de grade já salvas |
 | `python manage.py makemigrations` | Gera novas migrações caso os modelos em `core/models.py` sejam alterados |
