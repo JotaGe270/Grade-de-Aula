@@ -3,11 +3,19 @@ import {
   $,
   ALGORITHMS,
   STATUS_META,
+  bindCoursePrintButtons,
+  bindPrintControl,
   esc,
   fmtDateTime,
   fmtDuration,
+  printCourseBlock,
+  printDocument,
+  renderConstraintLegend,
+  renderCourseScheduleGroups,
+  renderPrintControl,
   renderScheduleGrid,
   timeToMins,
+  usedSlotsForAllocations,
 } from "../ui.js";
 
 function collectSourceData(sourceKey, versions, activeSlots) {
@@ -51,7 +59,7 @@ function summarizeAlloc(alloc) {
     0
   );
   const courses = new Set(alloc.map((a) => a.course));
-  const profs = new Set(alloc.map((a) => a.professor));
+  const profs = new Set(alloc.filter((a) => a.professorId != null).map((a) => a.professor));
   return {
     lessons: alloc.length,
     duration: fmtDuration(totalMins),
@@ -79,9 +87,13 @@ export async function renderReportsPage() {
   const render = () => {
     const src = collectSourceData(sourceKey, versions, activeSlots);
     const alloc = src.alloc;
-    const courseNames = [...new Set(alloc.map((a) => a.course))].sort();
+    const courseNames = [...new Set(alloc.map((a) => a.course))].sort((a, b) =>
+      a.localeCompare(b, "pt-BR")
+    );
     const profEntries = [
-      ...new Map(alloc.map((a) => [a.professorId, a.professor])).entries(),
+      ...new Map(
+        alloc.filter((a) => a.professorId != null).map((a) => [a.professorId, a.professor])
+      ).entries(),
     ].sort((a, b) => a[1].localeCompare(b[1], "pt-BR"));
 
     if (!selectedCourse || !courseNames.includes(selectedCourse)) {
@@ -92,14 +104,13 @@ export async function renderReportsPage() {
     }
 
     const summary = summarizeAlloc(alloc);
+    const selectedProfLabel =
+      profEntries.find(([id]) => String(id) === String(selectedProf))?.[1] || "Docente";
 
     let reportBody = "";
     if (!alloc.length) {
       reportBody = `<div class="empty">${esc(src.emptyReason)}</div>`;
     } else if (reportTab === "general") {
-      const usedSlots = src.slots.filter((sl) =>
-        alloc.some((a) => a.weekday === sl.weekday && a.start === sl.start && a.end === sl.end)
-      );
       reportBody = `
         <div class="stat-strip stat-strip-compact">
           <div class="stat-item"><span class="stat-value num">${summary.lessons}</span><span class="stat-label">aulas alocadas</span></div>
@@ -107,14 +118,13 @@ export async function renderReportsPage() {
           <div class="stat-item"><span class="stat-value num">${summary.profsCount}</span><span class="stat-label">professores</span></div>
           <div class="stat-item"><span class="stat-value num">${summary.duration}</span><span class="stat-label">carga horária total</span></div>
         </div>
-        ${renderScheduleGrid(alloc, usedSlots.length ? usedSlots : src.slots, { showCourse: true })}
+        ${renderConstraintLegend(alloc)}
+        ${renderCourseScheduleGroups(alloc, src.slots, { showPrintButton: true })}
       `;
     } else if (reportTab === "course") {
       const courseAlloc = alloc.filter((a) => a.course === selectedCourse);
       const cSummary = summarizeAlloc(courseAlloc);
-      const usedSlots = src.slots.filter((sl) =>
-        courseAlloc.some((a) => a.weekday === sl.weekday && a.start === sl.start && a.end === sl.end)
-      );
+      const usedSlots = usedSlotsForAllocations(courseAlloc, src.slots);
       const subjectBreakdown = Object.values(
         courseAlloc.reduce((acc, a) => {
           const k = `${a.subjectId}|${a.professorId}`;
@@ -135,8 +145,9 @@ export async function renderReportsPage() {
           </select>
           <span class="meta-summary num">${cSummary.lessons} aula(s) · ${cSummary.duration} · ${cSummary.profsCount} docente(s)</span>
         </div>
-        <h3 class="section-title print-heading">Horário por Turma — ${esc(selectedCourse)}</h3>
-        ${renderScheduleGrid(courseAlloc, usedSlots.length ? usedSlots : src.slots, { showCourse: false })}
+        <h3 class="section-title print-heading">${esc(selectedCourse)}</h3>
+        ${renderConstraintLegend(courseAlloc)}
+        ${renderScheduleGrid(courseAlloc, usedSlots, { showCourse: false })}
         <div class="tw" style="margin-top:16px">
           <table>
             <thead><tr><th>Código</th><th>Disciplina</th><th>Professor</th><th class="col-center">Aulas/sem</th></tr></thead>
@@ -160,10 +171,7 @@ export async function renderReportsPage() {
       const profAlloc = alloc.filter((a) => a.professorId === pid);
       const pSummary = summarizeAlloc(profAlloc);
       const profMeta = profById.get(pid);
-      const profLabel = profEntries.find(([id]) => id === pid)?.[1] || "Docente";
-      const usedSlots = src.slots.filter((sl) =>
-        profAlloc.some((a) => a.weekday === sl.weekday && a.start === sl.start && a.end === sl.end)
-      );
+      const usedSlots = usedSlotsForAllocations(profAlloc, src.slots);
 
       reportBody = `
         <div class="bar no-print">
@@ -179,16 +187,18 @@ export async function renderReportsPage() {
             ${pSummary.lessons} aula(s) · ${pSummary.duration}${profMeta ? ` / ${profMeta.max_weekly_hours} h máx.` : ""} · ${pSummary.coursesCount} turma(s)
           </span>
         </div>
-        <h3 class="section-title print-heading">Horário por Professor — ${esc(profLabel)}</h3>
-        ${renderScheduleGrid(profAlloc, usedSlots.length ? usedSlots : src.slots, { showCourse: true, showProfessor: false })}
+        <h3 class="section-title print-heading">Horário por Professor — ${esc(selectedProfLabel)}</h3>
+        ${renderScheduleGrid(profAlloc, usedSlots, { showCourse: true, showProfessor: false })}
       `;
     }
+
+    const printMenuCourses = reportTab === "general" ? courseNames : [];
 
     $("#main").innerHTML = `
       <div class="page-head">
         <h2>Relatórios de Horários</h2>
         <p class="page-subtitle">
-          Consulte o horário geral consolidado, o horário detalhado por turma e o horário individual por professor (cruzando todas as turmas).
+          Consulte as grades separadas por curso e período, o detalhamento por turma e o horário individual por professor.
         </p>
       </div>
 
@@ -202,9 +212,7 @@ export async function renderReportsPage() {
             )
             .join("")}
         </select>
-        <button class="tonal" id="rep-print" ${alloc.length ? "" : "disabled"}>
-          <i class="fa-solid fa-print" aria-hidden="true"></i> Imprimir / PDF
-        </button>
+        ${renderPrintControl("rep-print", printMenuCourses, { disabled: !alloc.length })}
       </div>
 
       <div class="tabs no-print" role="tablist">
@@ -232,9 +240,22 @@ export async function renderReportsPage() {
       render();
     };
 
-    if ($("#rep-print")) {
-      $("#rep-print").onclick = () => window.print();
-    }
+    const mainEl = $("#main");
+    bindCoursePrintButtons(mainEl);
+    bindPrintControl(mainEl, "rep-print", {
+      onPrintAll: () => {
+        if (reportTab === "course") {
+          printDocument({ title: `Grade - ${selectedCourse}` });
+        } else if (reportTab === "professor") {
+          printDocument({ title: `Grade - ${selectedProfLabel}` });
+        } else if (courseNames.length === 1) {
+          printCourseBlock(mainEl, courseNames[0]);
+        } else {
+          printDocument({ title: `Grades - ${src.label}` });
+        }
+      },
+      onPrintCourse: (courseName) => printCourseBlock(mainEl, courseName),
+    });
 
     document.querySelectorAll("[data-rt]").forEach((btn) => {
       btn.onclick = () => {

@@ -213,5 +213,103 @@ class ApiTests(APITestCase):
         )
         self.assertEqual(bad2.status_code, 400)
 
+    def test_course_max_weekly_hours_blocks_excess_subjects(self):
+        self.as_(self.co)
+        # Rejeita limite semanal <= 0
+        self.assertEqual(
+            self.client.post("/api/courses/", {"name": "ADS", "period": 1, "code": "ADS-0", "max_weekly_hours": 0}).status_code,
+            400,
+        )
+
+        # Cria curso com limite de 4h semanais
+        rc = self.client.post(
+            "/api/courses/",
+            {"name": "ADS", "period": 1, "code": "ADS-1", "max_weekly_hours": 4},
+            format="json",
+        )
+        self.assertEqual(rc.status_code, 201, rc.data)
+        cid = rc.data["id"]
+        self.assertEqual(rc.data["max_weekly_hours"], 4)
+        self.assertEqual(rc.data["used_weekly_minutes"], 0)
+        self.assertEqual(rc.data["remaining_weekly_minutes"], 240)
+
+        # Adiciona 2h -> OK (2h/4h)
+        s1 = self.client.post(
+            "/api/subjects/",
+            {"name": "Algoritmos", "code": "ADS-ALG", "course": cid, "weekly_lessons": 2, "lesson_minutes": 60},
+            format="json",
+        )
+        self.assertEqual(s1.status_code, 201, s1.data)
+
+        # Tentar adicionar 3h (passaria para 5h > 4h) -> bloqueado (400)
+        too_big = self.client.post(
+            "/api/subjects/",
+            {"name": "Cálculo", "code": "ADS-CAL", "course": cid, "weekly_lessons": 3, "lesson_minutes": 60},
+            format="json",
+        )
+        self.assertEqual(too_big.status_code, 400)
+
+        # Adiciona mais 2h -> atinge exatamente o limite (4h/4h)
+        s2 = self.client.post(
+            "/api/subjects/",
+            {"name": "Banco de Dados", "code": "ADS-BD", "course": cid, "weekly_lessons": 2, "lesson_minutes": 60},
+            format="json",
+        )
+        self.assertEqual(s2.status_code, 201, s2.data)
+
+        # Curso agora mostra 240 min usados e 0 restantes
+        course_info = self.client.get(f"/api/courses/{cid}/").data
+        self.assertEqual(course_info["used_weekly_minutes"], 240)
+        self.assertEqual(course_info["remaining_weekly_minutes"], 0)
+
+        # Qualquer nova disciplina além do limite -> bloqueado (400)
+        extra = self.client.post(
+            "/api/subjects/",
+            {"name": "Redes", "code": "ADS-RED", "course": cid, "weekly_lessons": 1, "lesson_minutes": 60},
+            format="json",
+        )
+        self.assertEqual(extra.status_code, 400)
+
+        # Reduzir limite do curso abaixo das 4h já cadastradas -> bloqueado (400)
+        self.assertEqual(
+            self.client.patch(f"/api/courses/{cid}/", {"max_weekly_hours": 3}, format="json").status_code,
+            400,
+        )
+
+        # Editar disciplina existente para exceder o limite -> bloqueado (400)
+        self.assertEqual(
+            self.client.patch(f"/api/subjects/{s2.data['id']}/", {"weekly_lessons": 3}, format="json").status_code,
+            400,
+        )
+
+        # Desativar disciplina libera 2h -> permite adicionar outra de 2h
+        self.assertEqual(
+            self.client.patch(f"/api/subjects/{s2.data['id']}/", {"is_active": False}, format="json").status_code,
+            200,
+        )
+        s3 = self.client.post(
+            "/api/subjects/",
+            {"name": "Redes", "code": "ADS-RED", "course": cid, "weekly_lessons": 2, "lesson_minutes": 60},
+            format="json",
+        )
+        self.assertEqual(s3.status_code, 201, s3.data)
+
+        # Reativar s2 com o curso já em 4h/4h -> bloqueado (400)
+        self.assertEqual(
+            self.client.patch(f"/api/subjects/{s2.data['id']}/", {"is_active": True}, format="json").status_code,
+            400,
+        )
+
+        # Aumentar limite do curso para 6h -> agora reativar s2 funciona (200)
+        self.assertEqual(
+            self.client.patch(f"/api/courses/{cid}/", {"max_weekly_hours": 6}, format="json").status_code,
+            200,
+        )
+        self.assertEqual(
+            self.client.patch(f"/api/subjects/{s2.data['id']}/", {"is_active": True}, format="json").status_code,
+            200,
+        )
+
+
 
 

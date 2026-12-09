@@ -266,6 +266,7 @@ export async function openResourceForm(resource, record, onSaved) {
     <form method="dialog" id="fm">
       <h3>${record ? "Editar" : "Novo"} — ${resource.title}</h3>
       ${fields.map((f) => `<label for="f_${f.k}">${f.l}</label>${renderInput(f)}`).join("")}
+      ${resource.path === "subjects" ? '<p class="mut num" id="subj-limit-info" style="margin:8px 0 0"></p>' : ""}
       <div class="err" id="ferr" role="alert"></div>
       <div class="row">
         <button type="button" id="cx">Cancelar</button>
@@ -276,8 +277,61 @@ export async function openResourceForm(resource, record, onSaved) {
   dlg.showModal();
   $("#cx").onclick = () => dlg.close();
 
+  const checkSubjectCourseLimit = () => {
+    if (resource.path !== "subjects") return true;
+    const courseEl = $("#f_course");
+    const lessonsEl = $("#f_weekly_lessons");
+    const minsEl = $("#f_lesson_minutes");
+    const infoEl = $("#subj-limit-info");
+    const errEl = $("#ferr");
+    const svEl = $("#sv");
+    const cid = Number(courseEl?.value);
+    const course = (sources.courses || []).find((c) => c.id === cid);
+    if (!course) {
+      if (infoEl) infoEl.textContent = "";
+      if (svEl) svEl.disabled = false;
+      return true;
+    }
+
+    const limitMins = (course.max_weekly_hours || 0) * 60;
+    const ownMins =
+      record && record.is_active !== false && record.course === course.id
+        ? (record.weekly_lessons || 0) * (record.lesson_minutes || 0)
+        : 0;
+    const usedExcludingSelf = Math.max(0, (course.used_weekly_minutes || 0) - ownMins);
+    const remainingMins = Math.max(0, limitMins - usedExcludingSelf);
+    const lessons = Math.max(0, Number(lessonsEl?.value) || 0);
+    const lessonMins = Math.max(0, Number(minsEl?.value) || 0);
+    const subjMins = lessons * lessonMins;
+    const willBeActive = record ? record.is_active !== false : true;
+    const exceeds = willBeActive && subjMins > remainingMins;
+
+    if (infoEl) {
+      infoEl.textContent = `Carga do curso: ${fmtDuration(usedExcludingSelf)} de ${course.max_weekly_hours} h usadas · Disponível: ${fmtDuration(remainingMins)} · Esta disciplina: ${fmtDuration(subjMins)}`;
+    }
+    if (exceeds) {
+      errEl.textContent =
+        remainingMins === 0
+          ? `Limite semanal do curso ${course.display_name || course.name} atingido (${fmtDuration(usedExcludingSelf)} de ${course.max_weekly_hours} h). Não é possível adicionar mais disciplinas.`
+          : `Limite semanal do curso ${course.display_name || course.name} excedido: esta disciplina soma ${fmtDuration(subjMins)}, mas restam apenas ${fmtDuration(remainingMins)} disponíveis.`;
+      if (svEl) svEl.disabled = true;
+      return false;
+    }
+    errEl.textContent = "";
+    if (svEl) svEl.disabled = false;
+    return true;
+  };
+
+  if (resource.path === "subjects") {
+    $("#f_course")?.addEventListener("change", checkSubjectCourseLimit);
+    $("#f_weekly_lessons")?.addEventListener("input", checkSubjectCourseLimit);
+    $("#f_lesson_minutes")?.addEventListener("input", checkSubjectCourseLimit);
+    checkSubjectCourseLimit();
+  }
+
   $("#fm").onsubmit = async (e) => {
     e.preventDefault();
+    if (!checkSubjectCourseLimit()) return;
     const body = {};
     for (const f of fields) {
       const el = $(`#f_${f.k}`);
@@ -327,24 +381,63 @@ export async function renderListPage(key, resources) {
   let total = 0;
   let searchTimer;
 
-  const courses =
+  let courses =
     key === "subjects" ? (await api("courses/")).filter((c) => c.is_active !== false) : [];
+
+  const renderCourseFilterOptions = (selectedId = "") => `
+    <option value="">Todos os cursos</option>
+    ${courses
+      .map(
+        (c) =>
+          `<option value="${c.id}" ${String(c.id) === String(selectedId) ? "selected" : ""}>Curso: ${esc(c.display_name || c.name)} (${esc(c.code)} · ${fmtDuration(c.used_weekly_minutes || 0)}/${c.max_weekly_hours}h)</option>`
+      )
+      .join("")}
+  `;
 
   $("#main").innerHTML = `
     <div class="bar">
       <h2>${resource.title}</h2>
       ${key === "subjects"
         ? `<select id="cflt" class="select-auto" aria-label="Filtrar por curso">
-            <option value="">Todos os cursos</option>
-            ${courses.map((c) => `<option value="${c.id}">Curso: ${esc(c.display_name || c.name)} (${esc(c.code)})</option>`).join("")}
+            ${renderCourseFilterOptions()}
           </select>`
         : ""}
       ${resource.nosearch ? "" : '<input id="q" type="search" placeholder="Pesquisar…" aria-label="Pesquisar">'}
       ${canWrite ? '<button class="pri" id="new">+ Novo</button>' : ""}
     </div>
+    ${key === "subjects" ? '<div id="c-limit-bar" class="mut num" style="margin-bottom:10px"></div>' : ""}
     <div class="tw" id="tbl"></div>
     <div class="bar pager" id="pager"></div>
   `;
+
+  const updateCourseLimitBar = () => {
+    if (key !== "subjects") return;
+    const bar = $("#c-limit-bar");
+    if (!bar) return;
+    const cid = getCourseFilter();
+    const course = courses.find((c) => String(c.id) === String(cid));
+    if (!course) {
+      bar.innerHTML = "";
+      return;
+    }
+    const used = course.used_weekly_minutes || 0;
+    const rem = course.remaining_weekly_minutes ?? Math.max(0, (course.max_weekly_hours || 0) * 60 - used);
+    const full = rem <= 0;
+    bar.innerHTML = `Carga semanal de <strong>${esc(course.display_name || course.name)}</strong>: ${fmtDuration(used)} / ${course.max_weekly_hours} h · ${
+      full
+        ? '<span class="tag off">Limite atingido</span>'
+        : `<span>Restam ${fmtDuration(rem)}</span>`
+    }`;
+  };
+
+  const refreshCoursesFilter = async () => {
+    if (key !== "subjects") return;
+    const selectedId = getCourseFilter();
+    courses = (await api("courses/")).filter((c) => c.is_active !== false);
+    const sel = $("#cflt");
+    if (sel) sel.innerHTML = renderCourseFilterOptions(selectedId);
+    updateCourseLimitBar();
+  };
 
   const getQuery = () => (resource.nosearch ? "" : $("#q").value.trim());
   const getCourseFilter = () => (key === "subjects" ? $("#cflt").value : "");
@@ -373,9 +466,11 @@ export async function renderListPage(key, resources) {
       return load();
     }
     draw(totalPages);
+    updateCourseLimitBar();
   };
 
-  const safeLoad = () => load().catch((e) => toast(errText(e), true));
+  const safeLoad = () =>
+    Promise.all([load(), refreshCoursesFilter()]).catch((e) => toast(errText(e), true));
 
   const draw = (totalPages) => {
     if (!rows.length) {

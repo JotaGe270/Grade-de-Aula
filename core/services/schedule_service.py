@@ -156,6 +156,7 @@ def generate_schedule_proposal(user, course_id=None, algorithm="hybrid", seed=No
             "nickname": prof.nickname or "",
             "max_weekly_mins": rem_mins,
             "available_slot_ids": avail_ids,
+            "busy_slot_ids": set(busy_prof_slots[prof.id]),
             "busy_other_course_slots": len(raw_avail_ids & busy_prof_slots[prof.id]),
         })
 
@@ -288,7 +289,11 @@ def publish_schedule_proposal(proposal):
         }
         for pid, mins in proposal_prof_mins.items():
             max_mins = prof_max_map.get(pid)
-            if max_mins is not None and (other_prof_mins[pid] + mins) > max_mins:
+            if (
+                max_mins is not None
+                and other_prof_mins[pid] > 0
+                and (other_prof_mins[pid] + mins) > max_mins
+            ):
                 raise ScheduleServiceError(
                     {
                         "detail": (

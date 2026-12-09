@@ -94,29 +94,29 @@ def seed_native_data(preserve_schedules=False):
     # Coordenadora 1 (coord@demo.com) responsável por SI e CC (1º e 2º Semestre)
     c_si, _ = Course.objects.update_or_create(
         code="SI",
-        defaults=dict(name="Sistemas de Informação", period=1, coordinator=coord, is_active=True),
+        defaults=dict(name="Sistemas de Informação", period=1, coordinator=coord, max_weekly_hours=24, is_active=True),
     )
     Course.objects.update_or_create(
         code="SI-2",
-        defaults=dict(name="Sistemas de Informação", period=2, coordinator=coord, is_active=True),
+        defaults=dict(name="Sistemas de Informação", period=2, coordinator=coord, max_weekly_hours=20, is_active=True),
     )
     c_cc, _ = Course.objects.update_or_create(
         code="CC",
-        defaults=dict(name="Ciência da Computação", period=1, coordinator=coord, is_active=True),
+        defaults=dict(name="Ciência da Computação", period=1, coordinator=coord, max_weekly_hours=20, is_active=True),
     )
     Course.objects.update_or_create(
         code="CC-2",
-        defaults=dict(name="Ciência da Computação", period=2, coordinator=coord, is_active=True),
+        defaults=dict(name="Ciência da Computação", period=2, coordinator=coord, max_weekly_hours=20, is_active=True),
     )
 
     # Coordenador 2 (coord2@demo.com) responsável por ES (1º e 2º Semestre)
     c_es, _ = Course.objects.update_or_create(
         code="ES",
-        defaults=dict(name="Engenharia de Software", period=1, coordinator=coord2, is_active=True),
+        defaults=dict(name="Engenharia de Software", period=1, coordinator=coord2, max_weekly_hours=20, is_active=True),
     )
     Course.objects.update_or_create(
         code="ES-2",
-        defaults=dict(name="Engenharia de Software", period=2, coordinator=coord2, is_active=True),
+        defaults=dict(name="Engenharia de Software", period=2, coordinator=coord2, max_weekly_hours=20, is_active=True),
     )
 
     si_subjects_spec = [
@@ -258,15 +258,15 @@ def seed_native_data(preserve_schedules=False):
 
     c_eds2, _ = Course.objects.update_or_create(
         code="EDS-2",
-        defaults=dict(name="EDS", period=2, coordinator=coord3, is_active=True),
+        defaults=dict(name="EDS", period=2, coordinator=coord3, max_weekly_hours=20, is_active=True),
     )
     c_eds4, _ = Course.objects.update_or_create(
         code="EDS-4",
-        defaults=dict(name="EDS", period=4, coordinator=coord3, is_active=True),
+        defaults=dict(name="EDS", period=4, coordinator=coord3, max_weekly_hours=20, is_active=True),
     )
     c_eds6, _ = Course.objects.update_or_create(
         code="EDS-6",
-        defaults=dict(name="EDS", period=6, coordinator=coord3, is_active=True),
+        defaults=dict(name="EDS", period=6, coordinator=coord3, max_weekly_hours=20, is_active=True),
     )
     for c_eds in (c_eds2, c_eds4, c_eds6):
         c_eds.allowed_slots.set(weekday_slots)

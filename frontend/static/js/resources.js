@@ -1,4 +1,4 @@
-import { DAYS, ROLES, fmtTime } from "./ui.js";
+import { DAYS, ROLES, fmtDuration, fmtTime } from "./ui.js";
 
 export const asProfessor = (row) => ({
   ...row,
@@ -37,6 +37,7 @@ export function buildResources({ onShowAvailability, onAssignSubjects, onEditCou
         ["code", "Código"],
         ["display_name", "Curso"],
         ["period", "Período", (v) => (v ? `${v}º Semestre` : "—")],
+        ["max_weekly_hours", "Carga semanal", (v, r) => `${fmtDuration(r.used_weekly_minutes || 0)} / ${v || 20} h`],
         ["allowed_slots_count", "Slots", (v) => (v ? `${v} definidos` : "Todos")],
         ["coordinator_name", "Coordenador"],
       ],
@@ -47,6 +48,7 @@ export function buildResources({ onShowAvailability, onAssignSubjects, onEditCou
         { k: "name", l: "Nome do curso", req: true, ph: "Ex.: Sistemas de Informação" },
         { k: "period", l: "Período (semestre)", t: "number", req: true, def: 1 },
         { k: "code", l: "Código", req: true, ph: "Ex.: SI-1" },
+        { k: "max_weekly_hours", l: "Limite de horas semanais (h)", t: "number", req: true, def: 20 },
         { k: "description", l: "Descrição", t: "textarea" },
         {
           k: "coordinator",
@@ -77,7 +79,14 @@ export function buildResources({ onShowAvailability, onAssignSubjects, onEditCou
         { k: "name", l: "Nome", req: true },
         { k: "nickname", l: "Apelido (opcional)", ph: "Ex.: EngReq" },
         { k: "code", l: "Código", req: true },
-        { k: "course", l: "Curso", t: "select", src: "courses", lab: (c) => c.display_name || c.name, req: true },
+        {
+          k: "course",
+          l: "Curso",
+          t: "select",
+          src: "courses",
+          lab: (c) => `${c.display_name || c.name} (${fmtDuration(c.used_weekly_minutes || 0)} / ${c.max_weekly_hours} h)`,
+          req: true,
+        },
         { k: "student_count", l: "Número de alunos previstos", t: "number", req: true, def: 30 },
         { k: "weekly_lessons", l: "Aulas por semana", t: "number", req: true, def: 2 },
         { k: "min_consecutive", l: "Mínimo de aulas unidas", t: "number", req: true, def: 1 },

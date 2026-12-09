@@ -20,6 +20,7 @@ class Course(models.Model):
     description = models.TextField(blank=True)
     coordinator = models.ForeignKey(User, null=True, blank=True, on_delete=models.SET_NULL, related_name="courses")
     allowed_slots = models.ManyToManyField("Slot", blank=True, related_name="allowed_courses")
+    max_weekly_hours = models.PositiveIntegerField(default=20, validators=[MinValueValidator(1)])
     is_active = models.BooleanField(default=True)
 
     @property
@@ -29,6 +30,19 @@ class Course(models.Model):
     @property
     def display_name(self):
         return f"{self.name} - {self.period_label}"
+
+    @property
+    def max_weekly_minutes(self):
+        return self.max_weekly_hours * 60
+
+    def used_weekly_minutes(self, exclude_subject_id=None):
+        qs = self.subjects.filter(is_active=True)
+        if exclude_subject_id is not None:
+            qs = qs.exclude(pk=exclude_subject_id)
+        return sum(
+            weekly * mins
+            for weekly, mins in qs.values_list("weekly_lessons", "lesson_minutes")
+        )
 
 
 class Subject(models.Model):

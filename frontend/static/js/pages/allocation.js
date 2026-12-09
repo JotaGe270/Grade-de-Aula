@@ -3,9 +3,15 @@ import {
   $,
   ALGORITHMS,
   STATUS_META,
+  bindCoursePrintButtons,
+  bindPrintControl,
   esc,
   fmtDateTime,
-  renderScheduleGrid,
+  printCourseBlock,
+  printDocument,
+  renderConstraintLegend,
+  renderCourseScheduleGroups,
+  renderPrintControl,
   toast,
 } from "../ui.js";
 
@@ -94,7 +100,7 @@ export async function renderAllocationPage() {
   let activeTab = "grid";
   let courseGridFilter = "";
   let profFilter = "";
-  let algorithm = "hybrid";
+  const algorithm = "hybrid";
 
   const render = () => {
     const isAll = courseId === "ALL";
@@ -118,10 +124,19 @@ export async function renderAllocationPage() {
     const allocatedCount = current ? current.alloc.length : 0;
     const pct = current && current.total ? Math.round((100 * allocatedCount) / current.total) : 0;
     const metrics = current?.metrics || {};
+    const softCount = current
+      ? (metrics.soft_violations_lessons ?? current.alloc.filter((a) => a.constraintLevel === "soft").length)
+      : 0;
+    const hardCount = current
+      ? (metrics.hard_violations_lessons ?? current.alloc.filter((a) => a.constraintLevel === "hard").length)
+      : 0;
+    const missingCount = current
+      ? (metrics.missing_professor_lessons ?? current.alloc.filter((a) => a.constraintLevel === "missing").length)
+      : 0;
     const consecViolations =
       (metrics.consecutive_min_violations ?? 0) + (metrics.consecutive_max_violations ?? 0);
     const courseOptionsInGrid = current
-      ? [...new Set(current.alloc.map((a) => a.course))].sort()
+      ? [...new Set(current.alloc.map((a) => a.course))].sort((a, b) => a.localeCompare(b, "pt-BR"))
       : [];
     const profOptions = current
       ? [...new Set(current.alloc.map((a) => `p:${a.professor}`))].sort().map((x) => [x, `Docente: ${x.slice(2)}`])
@@ -133,16 +148,19 @@ export async function renderAllocationPage() {
             (!profFilter || a.professor === profFilter.slice(2))
         )
       : [];
+    const visibleCourseNames = [...new Set(visibleAlloc.map((a) => a.course))].sort((a, b) =>
+      a.localeCompare(b, "pt-BR")
+    );
 
     $("#main").innerHTML = `
-      <div class="page-head">
+      <div class="page-head no-print">
         <h2>Alocação de aulas</h2>
         <p class="page-subtitle">
           Motor híbrido (Simulated Annealing + Busca Tabu) respeitando disponibilidade docente, slots da turma, aulas unidas (mín/máx), carga máxima e grades já publicadas.
         </p>
       </div>
 
-      <div class="bar toolbar">
+      <div class="bar toolbar no-print">
         <select id="crs" class="select-auto select-strong" aria-label="Escolher escopo para gerar a grade">
           ${data.courses.length > 1
             ? `<option value="ALL" ${isAll ? "selected" : ""}>Todos os meus cursos (otimização conjunta)</option>`
@@ -156,18 +174,10 @@ export async function renderAllocationPage() {
                 .join("")
             : '<option value="">Nenhum curso cadastrado</option>'}
         </select>
-        <select id="algo" class="select-auto" aria-label="Metodologia de otimização">
-          ${Object.entries(ALGORITHMS)
-            .map(
-              ([k, label]) =>
-                `<option value="${k}" ${k === algorithm ? "selected" : ""}>Metodologia: ${esc(label)}</option>`
-            )
-            .join("")}
-        </select>
         <button class="pri" id="gen" ${blocked ? "disabled" : ""}>${isAll ? "Gerar grade conjunta" : "Gerar grade do curso"}</button>
       </div>
 
-      <section class="readiness-bar" aria-label="Pré-requisitos da grade">
+      <section class="readiness-bar no-print" aria-label="Pré-requisitos da grade">
         <ul class="chk chk-inline">
           ${checks
             .map(
@@ -181,7 +191,7 @@ export async function renderAllocationPage() {
 
       ${current
         ? `<section class="proposal-section">
-            <div class="bar proposal-head">
+            <div class="bar proposal-head no-print">
               <h3 class="section-title">${esc(current.course_name || current.scope)} — Proposta de ${fmtDateTime(current.createdAt)}</h3>
               <span class="tag">${esc(ALGORITHMS[current.algorithm] || ALGORITHMS.hybrid)}</span>
               <span class="tag ${STATUS_META[current.status][1]}">${STATUS_META[current.status][0]}</span>
@@ -190,20 +200,20 @@ export async function renderAllocationPage() {
                 : ""}
             </div>
 
-            <div class="stat-strip stat-strip-compact">
-              <div class="stat-item"><span class="stat-value num">${pct}%</span><span class="stat-label">aulas alocadas</span></div>
-              <div class="stat-item"><span class="stat-value num">${allocatedCount}/${current.total}</span><span class="stat-label">aulas</span></div>
-              <div class="stat-item"><span class="stat-value num">${current.pending.length}</span><span class="stat-label">pendências</span></div>
-              <div class="stat-item"><span class="stat-value num">${metrics.hard_conflicts ?? 0}</span><span class="stat-label">conflitos</span></div>
+            <div class="stat-strip stat-strip-compact no-print">
+              <div class="stat-item"><span class="stat-value num">${pct}%</span><span class="stat-label">slots preenchidos (${allocatedCount}/${current.total})</span></div>
+              <div class="stat-item"><span class="stat-value num">${softCount}</span><span class="stat-label">restrições fracas</span></div>
+              <div class="stat-item"><span class="stat-value num">${hardCount}</span><span class="stat-label">restrições fortes</span></div>
+              <div class="stat-item"><span class="stat-value num">${missingCount}</span><span class="stat-label">faltando professor</span></div>
             </div>
 
             ${metrics.algorithm
-              ? `<p class="mut meta-note num">
+              ? `<p class="mut meta-note num no-print">
                   ${esc(metrics.algorithm_label || ALGORITHMS[current.algorithm])} · ${metrics.elapsed_ms ?? 0} ms · Melhorias SA: ${metrics.sa_improvements ?? 0} · Refinamentos Tabu: ${metrics.ts_improvements ?? 0} · Custo suave: ${metrics.soft_cost ?? 0} · Violações unidas (mín/máx): ${consecViolations}
                 </p>`
               : ""}
 
-            <div class="tabs" role="tablist">
+            <div class="tabs no-print" role="tablist">
               ${[
                 ["grid", "Grade semanal"],
                 ["pend", `Pendências (${current.pending.length})`],
@@ -217,10 +227,10 @@ export async function renderAllocationPage() {
             </div>
 
             ${activeTab === "grid"
-              ? `<div class="bar">
+              ? `<div class="bar no-print">
                   ${courseOptionsInGrid.length > 1
                     ? `<select id="cflt-grid" class="select-auto" aria-label="Filtrar grade por turma">
-                        <option value="">Horário geral (todas as turmas)</option>
+                        <option value="">Todas as turmas (grades separadas)</option>
                         ${courseOptionsInGrid
                           .map((name) => `<option value="${esc(name)}" ${name === courseGridFilter ? "selected" : ""}>Turma: ${esc(name)}</option>`)
                           .join("")}
@@ -232,9 +242,10 @@ export async function renderAllocationPage() {
                       .map(([k, label]) => `<option value="${esc(k)}" ${k === profFilter ? "selected" : ""}>${esc(label)}</option>`)
                       .join("")}
                   </select>
+                  ${renderPrintControl("alloc-print", visibleCourseNames, { disabled: !visibleAlloc.length })}
                 </div>
                 ${visibleAlloc.length
-                  ? renderScheduleGrid(visibleAlloc, current.slots, { showCourse: courseOptionsInGrid.length > 1 && !courseGridFilter })
+                  ? `${renderConstraintLegend(visibleAlloc)}${renderCourseScheduleGroups(visibleAlloc, current.slots, { showPrintButton: true })}`
                   : '<div class="empty">Nenhuma aula alocada para o filtro selecionado.</div>'}`
               : activeTab === "pend"
               ? current.pending.length
@@ -243,9 +254,10 @@ export async function renderAllocationPage() {
                       <thead>
                         <tr>
                           <th>Disciplina</th>
+                          <th>Tipo</th>
                           <th>Docente responsável</th>
-                          <th>Faltando</th>
-                          <th>Motivo do bloqueio</th>
+                          <th>Aulas</th>
+                          <th>Motivo</th>
                           <th>Possível solução</th>
                         </tr>
                       </thead>
@@ -255,6 +267,9 @@ export async function renderAllocationPage() {
                             (p) => `
                           <tr>
                             <td><b>${esc(p.subject)}</b><br><small class="mut">${esc(p.course)}</small></td>
+                            <td><span class="tag ${p.level === "missing" ? "bad" : p.level === "hard" ? "bad" : "warn"}">${
+                              p.level === "missing" ? "Faltando professor" : p.level === "hard" ? "Restrição forte" : "Pendência"
+                            }</span></td>
                             <td><b>${esc(p.professor || "—")}</b></td>
                             <td class="num">${p.missing}</td>
                             <td class="wrap-cell">${esc(p.reason)}</td>
@@ -265,7 +280,7 @@ export async function renderAllocationPage() {
                       </tbody>
                     </table>
                   </div>`
-                : '<div class="empty">Nenhuma pendência. Todas as aulas foram alocadas.</div>'
+                : '<div class="empty">Nenhuma pendência ou restrição forte. Todas as aulas foram alocadas dentro das restrições.</div>'
               : `<div class="tw">
                   <table>
                     <thead>
@@ -299,11 +314,6 @@ export async function renderAllocationPage() {
         courseGridFilter = "";
         profFilter = "";
         render();
-      };
-    }
-    if ($("#algo")) {
-      $("#algo").onchange = (e) => {
-        algorithm = e.target.value;
       };
     }
 
@@ -381,6 +391,19 @@ export async function renderAllocationPage() {
         render();
       };
     }
+
+    const mainEl = $("#main");
+    bindCoursePrintButtons(mainEl);
+    bindPrintControl(mainEl, "alloc-print", {
+      onPrintAll: () => {
+        if (visibleCourseNames.length === 1) {
+          printCourseBlock(mainEl, visibleCourseNames[0]);
+        } else {
+          printDocument({ title: `Grades - ${current?.course_name || current?.scope || "Grade Acadêmica"}` });
+        }
+      },
+      onPrintCourse: (courseName) => printCourseBlock(mainEl, courseName),
+    });
 
     document.querySelectorAll("[data-v]").forEach((btn) => {
       btn.onclick = () => {

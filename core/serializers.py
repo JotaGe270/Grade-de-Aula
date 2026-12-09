@@ -57,6 +57,14 @@ class UserSerializer(serializers.ModelSerializer):
         return instance
 
 
+def _fmt_minutes(minutes):
+    minutes = max(0, int(minutes))
+    hours, rem = divmod(minutes, 60)
+    if rem:
+        return f"{hours}h {rem}min" if hours else f"{rem}min"
+    return f"{hours}h"
+
+
 class CourseSerializer(serializers.ModelSerializer):
     coordinator = serializers.PrimaryKeyRelatedField(
         queryset=User.objects.filter(role=User.Role.COORDINATOR),
@@ -70,21 +78,41 @@ class CourseSerializer(serializers.ModelSerializer):
         many=True, queryset=Slot.objects.all(), required=False
     )
     allowed_slots_count = serializers.SerializerMethodField()
+    used_weekly_minutes = serializers.SerializerMethodField()
+    remaining_weekly_minutes = serializers.SerializerMethodField()
 
     class Meta:
         model = Course
         fields = [
             "id", "name", "period", "period_label", "display_name", "code", "description",
-            "coordinator", "coordinator_name", "allowed_slots", "allowed_slots_count", "is_active",
+            "coordinator", "coordinator_name", "allowed_slots", "allowed_slots_count",
+            "max_weekly_hours", "used_weekly_minutes", "remaining_weekly_minutes", "is_active",
         ]
 
     def get_allowed_slots_count(self, obj):
         return obj.allowed_slots.count()
 
+    def get_used_weekly_minutes(self, obj):
+        return obj.used_weekly_minutes()
+
+    def get_remaining_weekly_minutes(self, obj):
+        return max(0, obj.max_weekly_minutes - obj.used_weekly_minutes())
+
     def validate_allowed_slots(self, slots):
         if any(not sl.is_active for sl in slots):
             raise serializers.ValidationError("Há horários inativos na seleção.")
         return slots
+
+    def validate(self, data):
+        if self.instance and "max_weekly_hours" in data:
+            new_limit_mins = data["max_weekly_hours"] * 60
+            used_mins = self.instance.used_weekly_minutes()
+            if new_limit_mins < used_mins:
+                raise serializers.ValidationError(
+                    f"O limite semanal de {data['max_weekly_hours']}h é menor que a carga já cadastrada "
+                    f"nas disciplinas ativas deste curso ({_fmt_minutes(used_mins)})."
+                )
+        return data
 
 
 class SubjectSerializer(serializers.ModelSerializer):
@@ -123,6 +151,28 @@ class SubjectSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError(
                 {"max_consecutive": "O máximo de aulas unidas deve ser maior ou igual ao mínimo."}
             )
+
+        course = data.get("course", getattr(self.instance, "course", None))
+        is_active = data.get("is_active", getattr(self.instance, "is_active", True))
+        lesson_mins = data.get("lesson_minutes", getattr(self.instance, "lesson_minutes", 50))
+        if course is not None and is_active and weekly is not None and lesson_mins is not None:
+            exclude_id = self.instance.pk if self.instance else None
+            used_mins = course.used_weekly_minutes(exclude_subject_id=exclude_id)
+            subj_mins = weekly * lesson_mins
+            limit_mins = course.max_weekly_minutes
+            if used_mins + subj_mins > limit_mins:
+                remaining_mins = max(0, limit_mins - used_mins)
+                if remaining_mins == 0:
+                    raise serializers.ValidationError(
+                        f"Limite semanal do curso {course.display_name} atingido "
+                        f"({_fmt_minutes(used_mins)} de {course.max_weekly_hours}h). "
+                        f"Não é possível adicionar mais disciplinas."
+                    )
+                raise serializers.ValidationError(
+                    f"Limite semanal do curso {course.display_name} excedido: esta disciplina soma "
+                    f"{_fmt_minutes(subj_mins)}, mas restam apenas {_fmt_minutes(remaining_mins)} "
+                    f"disponíveis ({_fmt_minutes(used_mins)} de {course.max_weekly_hours}h já utilizadas)."
+                )
         return data
 
 

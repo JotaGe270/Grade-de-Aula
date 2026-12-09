@@ -6,7 +6,7 @@ from collections import defaultdict
 from core.services.time_utils import parse_time_mins
 from .constraints import ConstraintTracker, precompute_day_order, precompute_overlaps
 from .diagnostics import diagnose_missing
-from .evaluator import evaluate_state_detailed
+from .evaluator import classify_allocations, evaluate_state_detailed
 from .neighborhood import generate_neighbors
 
 
@@ -356,10 +356,43 @@ class HybridTimetableSolver:
 
         return best, best_cost, improvements
 
+    def _is_prof_physically_free(self, tracker, pid, slot_id):
+        busy = self.professors[pid].get("busy_slot_ids") or ()
+        for ov_id in self.overlapping_slots.get(slot_id, {slot_id}):
+            if (pid, ov_id) in tracker.used_prof_slot or ov_id in busy:
+                return False
+        return True
+
+    def _is_course_slot_free(self, tracker, course_id, slot_id):
+        for ov_id in self.overlapping_slots.get(slot_id, {slot_id}):
+            if (course_id, ov_id) in tracker.used_course_slot:
+                return False
+        return True
+
+    def _course_slot_ids(self, subj):
+        allowed = set(subj.get("allowed_slot_ids") or [])
+        ordered = sorted(self.slot_list, key=lambda s: (s["weekday"], s["start"]))
+        if allowed:
+            return [sl["id"] for sl in ordered if sl["id"] in allowed]
+        return [sl["id"] for sl in ordered]
+
+    def _rebuild_tracker(self, clean_state):
+        tracker = ConstraintTracker(self.overlapping_slots)
+        for idx, asg in enumerate(clean_state):
+            if asg is None:
+                continue
+            pid, slot_id = asg
+            sid = self.demands[idx]["subject_id"]
+            course_id = self.subjects[sid]["course_id"]
+            tracker.assign(course_id, pid, slot_id, self.slots[slot_id]["duration_mins"])
+        return tracker
+
     def _sanitize_and_build_result(self, best_state, metrics):
         tracker = ConstraintTracker(self.overlapping_slots)
         clean_state = [None] * len(best_state)
+        hard_violations_by_demand = defaultdict(list)
 
+        # Estágio A: aceita alocações estritamente válidas da otimização (SA/Tabu)
         for d_idx, asg in enumerate(best_state):
             if asg is None:
                 continue
@@ -373,6 +406,8 @@ class HybridTimetableSolver:
                 continue
             if slot_id not in self.professors[pid]["available_slot_ids"]:
                 continue
+            if not self._is_prof_physically_free(tracker, pid, slot_id):
+                continue
             allowed_ids = self.subjects[sid].get("allowed_slot_ids")
             if allowed_ids and slot_id not in allowed_ids:
                 continue
@@ -382,6 +417,7 @@ class HybridTimetableSolver:
             clean_state[d_idx] = (pid, slot_id)
             tracker.assign(course_id, pid, slot_id, dur)
 
+        # Estágio A2: fallback estrito sobre pares válidos restantes
         for d_idx, asg in enumerate(clean_state):
             if asg is not None:
                 continue
@@ -390,60 +426,289 @@ class HybridTimetableSolver:
             for pid, slot_id in self.valid_pairs_by_subject[sid]:
                 dur = self.slots[slot_id]["duration_mins"]
                 max_mins = self.professors[pid]["max_weekly_mins"]
-                if tracker.can_assign(course_id, pid, slot_id, dur, max_mins):
+                if self._is_prof_physically_free(tracker, pid, slot_id) and tracker.can_assign(
+                    course_id, pid, slot_id, dur, max_mins
+                ):
                     clean_state[d_idx] = (pid, slot_id)
                     tracker.assign(course_id, pid, slot_id, dur)
                     break
 
-        alloc = []
-        done_by_subject = defaultdict(int)
+        # Captura estado estrito para diagnóstico legível de aulas que precisaram de fallback forte/ausência
+        strict_used_course_slot = set(tracker.used_course_slot)
+        strict_used_prof_slot = set(tracker.used_prof_slot)
+        strict_prof_mins = defaultdict(int, tracker.prof_mins)
+
+        # Estágio B: preenchimento forçado relaxando restrições fortes negociáveis
+        # (disponibilidade marcada / carga semanal máxima), NUNCA permitindo choque físico de horário.
+        subj_positions = defaultdict(list)
+        subj_profs = defaultdict(set)
+        for idx, asg in enumerate(clean_state):
+            if asg is not None:
+                pid, slot_id = asg
+                sid = self.demands[idx]["subject_id"]
+                subj_positions[sid].append(self.slot_day_index[slot_id])
+                subj_profs[sid].add(pid)
+
         for d_idx, asg in enumerate(clean_state):
-            if asg is None:
+            if asg is not None:
                 continue
-            pid, slot_id = asg
             sid = self.demands[d_idx]["subject_id"]
             subj = self.subjects[sid]
-            prof = self.professors[pid]
-            slot = self.slots[slot_id]
-            done_by_subject[sid] += 1
-            alloc.append({
-                "subjectId": sid,
-                "subject": subj["name"],
-                "subjectNickname": subj.get("nickname") or "",
-                "code": subj["code"],
-                "courseId": subj["course_id"],
-                "course": subj["course_name"],
-                "professor": prof["full_name"],
-                "professorNickname": prof.get("nickname") or "",
-                "professorId": pid,
-                "slotId": slot_id,
-                "weekday": slot["weekday"],
-                "start": slot["start"],
-                "end": slot["end"],
-            })
+            course_id = subj["course_id"]
+            qual_ids = [pid for pid in (subj.get("qualified_prof_ids") or []) if pid in self.professors]
+            if not qual_ids:
+                continue
+
+            course_slots = self._course_slot_ids(subj)
+            free_slots = [sl_id for sl_id in course_slots if self._is_course_slot_free(tracker, course_id, sl_id)]
+            if not free_slots:
+                continue
+
+            pref_days = set(subj.get("preferred_days") or [])
+            best_choice = None
+            best_score = float("inf")
+
+            for pid in qual_ids:
+                prof = self.professors[pid]
+                max_mins = prof["max_weekly_mins"]
+                avail_ids = prof["available_slot_ids"]
+                for slot_id in free_slots:
+                    if not self._is_prof_physically_free(tracker, pid, slot_id):
+                        continue
+                    dur = self.slots[slot_id]["duration_mins"]
+                    is_unavail = slot_id not in avail_ids
+                    is_overload = (tracker.prof_mins[pid] + dur) > max_mins
+
+                    score = 0.0
+                    if is_overload and not is_unavail:
+                        score += 100.0
+                    elif is_unavail and not is_overload:
+                        score += 200.0
+                    elif is_unavail and is_overload:
+                        score += 300.0
+
+                    if pid in subj_profs[sid]:
+                        score -= 20.0
+                    weekday, day_pos = self.slot_day_index[slot_id]
+                    same_day = [pos for (d, pos) in subj_positions[sid] if d == weekday]
+                    if same_day:
+                        min_dist = min(abs(day_pos - pos) for pos in same_day)
+                        score -= 15.0 if min_dist == 1 else 5.0
+                    if pref_days and weekday in pref_days:
+                        score -= 5.0
+                    score += (tracker.prof_mins[pid] / max(1, max_mins)) * 5.0
+
+                    if score < best_score:
+                        best_score = score
+                        best_choice = (pid, slot_id, is_unavail, is_overload)
+
+            if best_choice is not None:
+                pid, slot_id, is_unavail, is_overload = best_choice
+                dur = self.slots[slot_id]["duration_mins"]
+                clean_state[d_idx] = (pid, slot_id)
+                tracker.assign(course_id, pid, slot_id, dur)
+                subj_positions[sid].append(self.slot_day_index[slot_id])
+                subj_profs[sid].add(pid)
+                viols = []
+                if is_overload:
+                    viols.append("Carga horária semanal máxima do professor excedida.")
+                if is_unavail:
+                    viols.append("Horário fora da disponibilidade marcada pelo professor.")
+                if not viols:
+                    viols.append("Alocação forçada por restrição forte.")
+                hard_violations_by_demand[d_idx] = viols
+                continue
+
+            # Tentativa de troca 1-passo dentro do mesmo curso para evitar choque físico simultâneo
+            best_swap = None
+            best_swap_score = float("inf")
+            for other_idx, other_asg in enumerate(clean_state):
+                if other_asg is None:
+                    continue
+                other_sid = self.demands[other_idx]["subject_id"]
+                other_subj = self.subjects[other_sid]
+                if other_subj["course_id"] != course_id:
+                    continue
+                other_pid, other_slot = other_asg
+                other_allowed = set(other_subj.get("allowed_slot_ids") or [])
+                other_prof = self.professors[other_pid]
+
+                for free_slot in free_slots:
+                    if other_allowed and free_slot not in other_allowed:
+                        continue
+                    if free_slot in self.overlapping_slots.get(other_slot, {other_slot}):
+                        continue
+                    if not self._is_prof_physically_free(tracker, other_pid, free_slot):
+                        continue
+                    other_unavail = free_slot not in other_prof["available_slot_ids"]
+                    for pid in qual_ids:
+                        if not self._is_prof_physically_free(tracker, pid, other_slot):
+                            continue
+                        prof = self.professors[pid]
+                        dur = self.slots[other_slot]["duration_mins"]
+                        is_unavail = other_slot not in prof["available_slot_ids"]
+                        is_overload = (tracker.prof_mins[pid] + dur) > prof["max_weekly_mins"]
+                        s_score = (200.0 if other_unavail else 0.0) + (200.0 if is_unavail else 0.0) + (
+                            100.0 if is_overload else 0.0
+                        )
+                        if s_score < best_swap_score:
+                            best_swap_score = s_score
+                            best_swap = (other_idx, other_pid, other_slot, free_slot, other_unavail, pid, is_unavail, is_overload)
+
+            if best_swap is not None:
+                other_idx, other_pid, other_slot, free_slot, other_unavail, pid, is_unavail, is_overload = best_swap
+                clean_state[other_idx] = (other_pid, free_slot)
+                clean_state[d_idx] = (pid, other_slot)
+                tracker = self._rebuild_tracker(clean_state)
+                subj_positions[sid].append(self.slot_day_index[other_slot])
+                subj_profs[sid].add(pid)
+                if other_unavail and "Horário fora da disponibilidade marcada pelo professor." not in hard_violations_by_demand[other_idx]:
+                    hard_violations_by_demand[other_idx].append("Horário fora da disponibilidade marcada pelo professor.")
+                viols = []
+                if is_overload:
+                    viols.append("Carga horária semanal máxima do professor excedida.")
+                if is_unavail:
+                    viols.append("Horário fora da disponibilidade marcada pelo professor.")
+                if not viols:
+                    viols.append("Alocação forçada por restrição forte.")
+                hard_violations_by_demand[d_idx] = viols
+
+        # Estágio C: SOMENTE quando for fisicamente impossível alocar qualquer docente habilitado
+        # sem choque simultâneo (ou disciplina sem professor atribuído) -> marca "Faltando professor" no slot livre.
+        missing_placements = {}
+        missing_reasons_by_demand = {}
+        for d_idx, asg in enumerate(clean_state):
+            if asg is not None:
+                continue
+            sid = self.demands[d_idx]["subject_id"]
+            subj = self.subjects[sid]
+            course_id = subj["course_id"]
+            qual_ids = [pid for pid in (subj.get("qualified_prof_ids") or []) if pid in self.professors]
+            course_slots = self._course_slot_ids(subj)
+            free_slots = [sl_id for sl_id in course_slots if self._is_course_slot_free(tracker, course_id, sl_id)]
+            if not free_slots:
+                continue
+
+            pref_days = set(subj.get("preferred_days") or [])
+            chosen_slot = min(
+                free_slots,
+                key=lambda sl_id: (
+                    0 if (pref_days and self.slot_day_index[sl_id][0] in pref_days) else 1,
+                    self.slot_day_index[sl_id][0],
+                    self.slot_day_index[sl_id][1],
+                ),
+            )
+            for ov_id in self.overlapping_slots.get(chosen_slot, {chosen_slot}):
+                tracker.used_course_slot.add((course_id, ov_id))
+            missing_placements[d_idx] = chosen_slot
+            if not qual_ids:
+                missing_reasons_by_demand[d_idx] = ["Nenhum professor atribuído à disciplina."]
+            else:
+                missing_reasons_by_demand[d_idx] = [
+                    "Conflito simultâneo: todos os docentes habilitados já estão alocados em outra turma nos horários livres."
+                ]
+
+        alloc = []
+        done_by_subject = defaultdict(int)
+        hard_count_by_subject = defaultdict(int)
+        missing_count_by_subject = defaultdict(int)
+        unplaced_by_subject = defaultdict(int)
+
+        for d_idx, asg in enumerate(clean_state):
+            sid = self.demands[d_idx]["subject_id"]
+            subj = self.subjects[sid]
+            if asg is not None:
+                pid, slot_id = asg
+                prof = self.professors[pid]
+                slot = self.slots[slot_id]
+                done_by_subject[sid] += 1
+                h_viols = list(hard_violations_by_demand.get(d_idx, []))
+                if h_viols:
+                    hard_count_by_subject[sid] += 1
+                alloc.append({
+                    "subjectId": sid,
+                    "subject": subj["name"],
+                    "subjectNickname": subj.get("nickname") or "",
+                    "code": subj["code"],
+                    "courseId": subj["course_id"],
+                    "course": subj["course_name"],
+                    "professor": prof["full_name"],
+                    "professorNickname": prof.get("nickname") or "",
+                    "professorId": pid,
+                    "slotId": slot_id,
+                    "weekday": slot["weekday"],
+                    "start": slot["start"],
+                    "end": slot["end"],
+                    "_hard_violations": h_viols,
+                })
+            elif d_idx in missing_placements:
+                slot_id = missing_placements[d_idx]
+                slot = self.slots[slot_id]
+                missing_count_by_subject[sid] += 1
+                alloc.append({
+                    "subjectId": sid,
+                    "subject": subj["name"],
+                    "subjectNickname": subj.get("nickname") or "",
+                    "code": subj["code"],
+                    "courseId": subj["course_id"],
+                    "course": subj["course_name"],
+                    "professor": "Faltando professor",
+                    "professorNickname": "",
+                    "professorId": None,
+                    "slotId": slot_id,
+                    "weekday": slot["weekday"],
+                    "start": slot["start"],
+                    "end": slot["end"],
+                    "_hard_violations": missing_reasons_by_demand.get(d_idx, []),
+                })
+            else:
+                unplaced_by_subject[sid] += 1
 
         alloc.sort(key=lambda a: (a["weekday"], a["start"], a["course"], a["subject"]))
+        level_counts = classify_allocations(self, alloc)
 
         pending = []
         for subj in self.subject_list:
             sid = subj["id"]
-            missing = subj["weekly_lessons"] - done_by_subject[sid]
-            if missing > 0:
+            miss_cnt = missing_count_by_subject[sid] + unplaced_by_subject[sid]
+            hard_cnt = hard_count_by_subject[sid]
+            if miss_cnt > 0:
                 diag = diagnose_missing(
                     self,
                     subj,
-                    missing,
+                    miss_cnt,
                     alloc,
-                    tracker.used_course_slot,
-                    tracker.used_prof_slot,
-                    tracker.prof_mins,
+                    strict_used_course_slot,
+                    strict_used_prof_slot,
+                    strict_prof_mins,
                 )
                 pending.append({
                     "subjectId": sid,
                     "subject": subj["name"],
                     "course": subj["course_name"],
                     "professor": diag["professor"],
-                    "missing": missing,
+                    "missing": miss_cnt,
+                    "level": "missing",
+                    "reason": diag["reason"],
+                    "suggestion": diag["suggestion"],
+                })
+            if hard_cnt > 0:
+                diag = diagnose_missing(
+                    self,
+                    subj,
+                    hard_cnt,
+                    alloc,
+                    strict_used_course_slot,
+                    strict_used_prof_slot,
+                    strict_prof_mins,
+                )
+                pending.append({
+                    "subjectId": sid,
+                    "subject": subj["name"],
+                    "course": subj["course_name"],
+                    "professor": diag["professor"],
+                    "missing": hard_cnt,
+                    "level": "hard",
                     "reason": diag["reason"],
                     "suggestion": diag["suggestion"],
                 })
@@ -458,11 +723,12 @@ class HybridTimetableSolver:
             "metrics": {
                 **metrics,
                 "final_cost": final_eval["total_cost"],
-                "hard_conflicts": (
-                    final_eval["course_conflicts"]
-                    + final_eval["prof_conflicts"]
-                    + final_eval["overload_violations"]
-                ),
+                "hard_conflicts": final_eval["course_conflicts"] + final_eval["prof_conflicts"],
+                "ok_lessons": level_counts["ok"],
+                "soft_violations_lessons": level_counts["soft"],
+                "hard_violations_lessons": level_counts["hard"],
+                "missing_professor_lessons": level_counts["missing"],
+                "unplaced_lessons": sum(unplaced_by_subject.values()),
                 "soft_cost": final_eval["soft_cost"],
                 "split_subject_days": final_eval["split_subject_days"],
                 "non_consecutive_lessons": final_eval["non_consecutive_lessons"],

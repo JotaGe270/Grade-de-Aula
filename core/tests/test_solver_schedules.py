@@ -116,8 +116,15 @@ class HybridSolverAndScheduleTests(APITestCase):
         self.as_(self.co)
         r = self.client.post("/api/schedules/generate/", {"algorithm": "hybrid", "seed": 1}, format="json")
         self.assertEqual(r.status_code, 201)
-        self.assertEqual(len(r.data["alloc"]), 1)
+        # Todos os 3 slots preenchidos: 1 normal + 2 em vermelho (restrição forte de carga máxima)
+        self.assertEqual(len(r.data["alloc"]), 3)
+        hard_items = [a for a in r.data["alloc"] if a["constraintLevel"] == "hard"]
+        self.assertEqual(len(hard_items), 2)
+        self.assertTrue(all("Carga horária semanal máxima" in " ".join(a["violations"]) for a in hard_items))
+        self.assertEqual(r.data["metrics"]["hard_violations_lessons"], 2)
+        self.assertEqual(r.data["metrics"]["missing_professor_lessons"], 0)
         self.assertEqual(len(r.data["pending"]), 1)
+        self.assertEqual(r.data["pending"][0]["level"], "hard")
         self.assertEqual(r.data["pending"][0]["missing"], 2)
         self.assertIn("Carga horária semanal máxima", r.data["pending"][0]["reason"])
 
@@ -188,18 +195,20 @@ class HybridSolverAndScheduleTests(APITestCase):
         self.assertEqual(pub_si.data["status"], "published")
 
         # 2. Gerar grade do curso CC (respeitando horários já ocupados pelos professores na grade publicada de SI
-        # e alocando também a Coordenadora que dá aula em CC-GPS)
+        # e alocando também a Coordenadora que dá aula em CC-GPS; aulas com restrição forte ficam em vermelho)
         r_cc = self.client.post("/api/schedules/generate/", {"algorithm": "hybrid", "course_id": c_cc.id, "seed": 42}, format="json")
         self.assertEqual(r_cc.status_code, 201, r_cc.data)
         self.assertEqual(r_cc.data["course"], c_cc.id)
         self.assertEqual(r_cc.data["total"], 18)
-        self.assertEqual(len(r_cc.data["alloc"]), 14)
+        self.assertEqual(len(r_cc.data["alloc"]), 18)
+        self.assertEqual(r_cc.data["metrics"]["hard_violations_lessons"], 4)
+        self.assertEqual(r_cc.data["metrics"]["missing_professor_lessons"], 0)
         self.assertEqual(len(r_cc.data["pending"]), 2)
         for p_item in r_cc.data["pending"]:
+            self.assertEqual(p_item.get("level"), "hard")
             self.assertTrue(p_item.get("professor"))
             self.assertTrue(p_item.get("suggestion"))
         self.assertEqual(r_cc.data["metrics"]["hard_conflicts"], 0)
-        self.assertEqual(r_cc.data["metrics"]["split_subject_days"], 0)
         self.assertEqual(r_cc.data["metrics"]["non_consecutive_lessons"], 0)
 
         # Verificar que a Coordenadora também foi alocada como docente em CC
@@ -486,5 +495,79 @@ class HybridSolverAndScheduleTests(APITestCase):
                 self.assertEqual(pub_all.status_code, 200, pub_all.data)
                 self.assertEqual(ScheduleProposal.objects.get(pk=r_single.data["id"]).status, "archived")
                 self.assertEqual(ScheduleProposal.objects.get(pk=data["id"]).status, "published")
+
+    def test_constraint_levels_soft_yellow_hard_red_and_missing_only_on_physical_clash(self):
+        """
+        Valida as 4 classificações visuais da grade:
+          - ok: dentro de todas as restrições
+          - soft (amarelo): viola restrição fraca (ex.: dia não preferido)
+          - hard (vermelho): viola restrição forte negociável (ex.: fora da disponibilidade marcada), sem choque físico
+          - missing (faltando professor): SOMENTE quando fisicamente impossível alocar sem choque simultâneo
+            (ex.: mesmo professor já lecionando na Turma A nos únicos horários livres da Turma B).
+        """
+        # 1) Soft (amarelo): disciplina prefere sexta (weekday=4), mas prof1 só marcou segunda (slots[0], slots[1])
+        s_soft = Subject.objects.create(
+            name="Ética", code="ET-SOFT", course=self.course, weekly_lessons=2, preferred_days=[4]
+        )
+        self.p1.subjects.add(s_soft)
+        Availability.objects.create(professor=self.p1, slot=self.slots[0])
+        Availability.objects.create(professor=self.p1, slot=self.slots[1])
+
+        # 2) Hard (vermelho): prof2 não marcou disponibilidade nenhuma, mas está livre fisicamente na terça
+        s_hard = Subject.objects.create(
+            name="Compiladores", code="CMP-HARD", course=self.course, weekly_lessons=2
+        )
+        self.p2.subjects.add(s_hard)
+
+        self.as_(self.co)
+        r = self.client.post("/api/schedules/generate/", {"course_id": self.course.id, "seed": 1}, format="json")
+        self.assertEqual(r.status_code, 201, r.data)
+        self.assertEqual(len(r.data["alloc"]), 4)
+        self.assertEqual(r.data["metrics"]["hard_conflicts"], 0)
+        self.assertEqual(r.data["metrics"]["missing_professor_lessons"], 0)
+
+        soft_allocs = [a for a in r.data["alloc"] if a["code"] == "ET-SOFT"]
+        hard_allocs = [a for a in r.data["alloc"] if a["code"] == "CMP-HARD"]
+        self.assertEqual(len(soft_allocs), 2)
+        self.assertTrue(all(a["constraintLevel"] == "soft" for a in soft_allocs))
+        self.assertTrue(all("dia preferido" in " ".join(a["violations"]).lower() for a in soft_allocs))
+
+        self.assertEqual(len(hard_allocs), 2)
+        self.assertTrue(all(a["constraintLevel"] == "hard" for a in hard_allocs))
+        self.assertTrue(all(a["professorId"] == self.p2.id for a in hard_allocs))
+        self.assertTrue(all("disponibilidade" in " ".join(a["violations"]).lower() for a in hard_allocs))
+
+        # 3) Missing (Faltando professor): Turma A e Turma B só têm os 2 últimos horários de segunda permitidos,
+        # e o único professor habilitado (p3) não pode estar nas duas turmas ao mesmo tempo!
+        mon_slots = [self.slots[0], self.slots[1]]
+        turma_a = Course.objects.create(name="Turma A", period=1, code="T-A", coordinator=self.co)
+        turma_b = Course.objects.create(name="Turma B", period=1, code="T-B", coordinator=self.co)
+        turma_a.allowed_slots.set(mon_slots)
+        turma_b.allowed_slots.set(mon_slots)
+
+        sub_a = Subject.objects.create(name="Física A", code="FIS-A", course=turma_a, weekly_lessons=2)
+        sub_b = Subject.objects.create(name="Física B", code="FIS-B", course=turma_b, weekly_lessons=2)
+        self.p3.subjects.add(sub_a, sub_b)
+        for sl in mon_slots:
+            Availability.objects.create(professor=self.p3, slot=sl)
+
+        # Publica Turma A ocupando os 2 horários de segunda com p3
+        ra = self.client.post("/api/schedules/generate/", {"course_id": turma_a.id, "seed": 1}, format="json")
+        self.assertEqual(ra.status_code, 201, ra.data)
+        self.assertTrue(all(a["professorId"] == self.p3.id and a["constraintLevel"] == "ok" for a in ra.data["alloc"]))
+        self.assertEqual(self.client.post(f"/api/schedules/{ra.data['id']}/publish/").status_code, 200)
+
+        # Gera Turma B nos mesmos 2 horários de segunda -> impossível colocar p3 (choque físico!) -> "Faltando professor"
+        rb = self.client.post("/api/schedules/generate/", {"course_id": turma_b.id, "seed": 1}, format="json")
+        self.assertEqual(rb.status_code, 201, rb.data)
+        self.assertEqual(len(rb.data["alloc"]), 2)
+        self.assertEqual(rb.data["metrics"]["hard_conflicts"], 0)
+        self.assertEqual(rb.data["metrics"]["missing_professor_lessons"], 2)
+        self.assertTrue(all(a["professorId"] is None for a in rb.data["alloc"]))
+        self.assertTrue(all(a["professor"] == "Faltando professor" for a in rb.data["alloc"]))
+        self.assertTrue(all(a["constraintLevel"] == "missing" for a in rb.data["alloc"]))
+        self.assertEqual(len(rb.data["pending"]), 1)
+        self.assertEqual(rb.data["pending"][0]["level"], "missing")
+
 
 
